@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Clone, Deserialize, Serialize)]
 pub struct Library {
     pub books: Vec<Book>,
     #[serde(default)]
@@ -20,7 +20,7 @@ pub struct Book {
     pub sources: Vec<String>,
     pub fields: std::collections::BTreeMap<String, String>,
     pub cover_id: Option<u64>,
-    // ABIES is read-only. Keep nested fields and nulls without copying them into app storage.
+    // Stored separately in the ABIES table, preserving nested fields and nulls.
     #[serde(skip)]
     pub original: Option<std::sync::Arc<serde_json::Value>>,
 }

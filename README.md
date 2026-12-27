@@ -2,13 +2,15 @@
 
 [![CI](https://github.com/Tarusito/rust-library-app/actions/workflows/ci.yml/badge.svg)](https://github.com/Tarusito/rust-library-app/actions/workflows/ci.yml)
 
-Biblioteca personal para Windows y macOS escrita en Rust con egui. Los libros y su estado de lectura se guardan en el equipo, sin crear una cuenta.
+Biblioteca personal para Windows y macOS escrita en Rust con egui. Funciona en local con SQLite y genera copias JSON. Una PWA de consulta opcional permite buscar los libros en el móvil con y sin conexión.
+
+**[Configurar la sincronización y la PWA con Firebase Spark](CONFIGURAR.md)**
 
 ## Mis libros
 
-Es la vista inicial. Incluye los libros que has guardado en la app y todos los ejemplares del JSON de ABIES vinculado. Para vincularlo, pulsa **Elegir JSON** y selecciona una lista de registros con el campo `Titulo`. El menú **JSON** permite recargar, cambiar o desvincular el archivo. Filtra por título, autor, editorial o ISBN, incluso sin tildes. Si el filtro no devuelve nada, puedes pasar la consulta a **Buscar libro nuevo**.
+Es la vista inicial. Incluye las altas de la app y los ejemplares importados de ABIES. **Datos y copias → Importar catálogo ABIES** acepta un JSON con una lista de registros con el campo `Titulo`. Al actualizar desde la versión anterior se migra el catálogo vinculado si está disponible. Los cambios posteriores del fichero de origen requieren una nueva importación. Se conserva el original. Filtra por título, autor, editorial o ISBN, incluso sin tildes. Si el filtro no devuelve nada, puedes pasar la consulta a **Buscar libro nuevo**.
 
-Cada ejemplar del JSON ya cuenta como guardado. La app conserva el archivo en modo de lectura, guarda el estado **Leído** por ejemplar en este equipo y mantiene los libros añadidos desde la app al desvincularlo. Si cambias la ruta del JSON, los estados de lectura de ese archivo pueden dejar de aparecer.
+El estado **Leído** distingue los ejemplares de ABIES. El menú **Datos y copias** permite exportar y restaurar el catálogo completo, incluidas las altas y los estados de lectura, y abrir la carpeta de copias automáticas. Para trasladar la biblioteca a otro ordenador usa la copia completa.
 
 ## Buscar libro nuevo
 
@@ -28,7 +30,7 @@ La casilla **Leído** actualiza el progreso. **Quitar** retira un libro añadido
 
 La aplicación consulta [Open Library por título](https://openlibrary.org/dev/docs/api/search) o [por ISBN](https://openlibrary.org/dev/docs/api/books). Si no hay resultados para el ISBN, **Buscar en ISBN España** permite consultarlo en el [catálogo del Ministerio de Cultura](https://www.cultura.gob.es/cultura/libro/isbn/base-de-datos-de-libros). Esta consulta adicional depende del formato del formulario público del Ministerio.
 
-La cámara y las fotos se procesan en memoria en el dispositivo. En la búsqueda local no se envía ninguna consulta. La búsqueda de libros nuevos envía la consulta a los dos catálogos. Las [portadas](https://openlibrary.org/dev/docs/api/covers) se consultan individualmente y se descartan al cerrar la ficha. No se suben imágenes ni se sincroniza la colección entre ordenadores. No se necesitan claves de API.
+La cámara y las fotos se procesan en memoria en el dispositivo. En la búsqueda local no se envía ninguna consulta. La búsqueda de libros nuevos envía la consulta a los dos catálogos. Las [portadas](https://openlibrary.org/dev/docs/api/covers) se consultan individualmente. La sincronización se activa de forma explícita desde **Sincronizar móvil** y publica una selección de campos para consulta. El teléfono no modifica el catálogo.
 
 ## Compilar
 
@@ -52,3 +54,14 @@ cargo test --locked
 ```
 
 GitHub Actions ejecuta estas comprobaciones en Windows y macOS con cada push y cada pull request. Para probar también los catálogos con conexión a internet, ejecuta `cargo test --locked live_ -- --ignored`. Para verificar todos los registros del archivo vinculado, usa `cargo test --release --locked verify_linked_catalog -- --ignored --nocapture`. En Mac, `cargo test --release --locked physical_preview -- --ignored` enciende la cámara para comprobar cinco fotogramas sin guardar imágenes. Para probar el flujo completo, escanea un ISBN impreso, comprueba los datos, guarda el libro y vuelve a abrir la aplicación.
+
+### PWA y Firebase en local
+
+Requiere Node 24, Chrome, Rust y una versión de Java compatible con los emuladores (probado con Java 25). En un entorno de prueba dedicado usa estos comandos. Se crean cuentas y ejemplares ficticios en los emuladores locales. El test reinicia el catálogo de prueba. El lector móvil utiliza vídeo sintético.
+
+```sh
+cd mobile
+npm ci
+npm run build
+npx firebase emulators:exec --only auth,database --project demo-biblioteca --config firebase.test.json "npm test"
+```

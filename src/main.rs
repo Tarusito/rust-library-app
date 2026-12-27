@@ -8,6 +8,8 @@ mod local;
 mod scanner;
 mod search;
 mod spain;
+mod store;
+mod sync;
 mod view;
 
 use catalog::Query;
@@ -16,6 +18,11 @@ use library::{Book, Library};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use view::*;
 
+fn choose_file() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("JSON", &["json"])
+        .pick_file()
+}
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -28,23 +35,39 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_theme(egui::Theme::Light);
-            let library = cc
-                .storage
-                .map(|s| eframe::try_get_value(s, eframe::APP_KEY))
-                .transpose()?
-                .flatten()
-                .unwrap_or_default();
-            let (index, error) = match local::Index::restore() {
-                Ok(index) => (index, None),
-                Err(message) => (local::Index::default(), Some(message)),
+            let dir = eframe::storage_dir("Mi biblioteca")
+                .ok_or("No se pudo acceder al directorio de datos")?;
+            let mut db = store::Store::open(dir).map_err(|e| e.to_string())?;
+            let mut migration_error = None;
+            let (index, library) = if db.revision == 0 {
+                let legacy: Library = cc
+                    .storage
+                    .map(|s| eframe::try_get_value(s, eframe::APP_KEY))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default();
+                let index = local::Index::restore().unwrap_or_else(|_| {
+                    migration_error=Some("El catálogo anterior no está disponible. Selecciona Datos y copias → Importar catálogo ABIES.");
+                    local::Index::default()
+                });
+                db.save(&index, &legacy, true).map_err(|e| e.to_string())?;
+                (index, legacy)
+            } else {
+                db.load().map_err(|e| e.to_string())?
             };
             let mut app = Bookshelf {
+                error: migration_error,
                 index,
-                error,
                 library,
                 ..Default::default()
             };
             app.refresh();
+            if db.backup(&app.index, &app.library, false).is_err() {
+                app.error =
+                    Some("No se pudo crear la copia JSON. Comprueba el espacio disponible.");
+            }
+            app.cloud.init(&db);
+            app.db = Some(db);
             Ok(Box::new(app))
         }),
     )
@@ -67,6 +90,11 @@ enum Page {
 #[derive(Default)]
 struct Bookshelf {
     library: Library,
+    db: Option<store::Store>,
+    cloud: sync::Cloud,
+    restore: Option<(local::Index, Library)>,
+    notice: String,
+    blocked: bool,
     query: String,
     page: Page,
     error: Option<&'static str>,
@@ -84,11 +112,12 @@ struct Bookshelf {
 }
 
 impl eframe::App for Bookshelf {
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, eframe::APP_KEY, &self.library);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Some(db) = &self.db
+            && !self.blocked
+        {
+            self.cloud.tick(ui.ctx(), db, &self.index);
+        }
         self.poll(ui.ctx());
         if matches!(self.page, Page::Scanning { .. }) {
             ui.ctx()
@@ -105,6 +134,10 @@ impl eframe::App for Bookshelf {
                 ui.visuals_mut().selection.bg_fill = Color32::from_rgb(181, 224, 210);
                 header(ui, self.index.len(), self.read);
                 ui.add_space(6.);
+                if self.blocked {
+                    ui.label("La escritura en SQLite ha fallado. Cierra y vuelve a abrir la aplicación para recuperar la última versión guardada.");
+                    return;
+                }
                 self.toolbar(ui);
                 ui.add_space(5.);
                 ui.separator();
@@ -128,20 +161,63 @@ impl eframe::App for Bookshelf {
             self.details = None;
         }
         if self.dirty {
-            if let Some(storage) = frame.storage_mut() {
-                self.save(storage);
-                storage.flush();
-            } else {
-                self.error = Some(
-                    "El almacenamiento local no está disponible. Los cambios solo durarán esta sesión.",
-                );
+            self.commit(false);
+            ui.ctx().request_repaint();
+        }
+        if let Some((index, lib)) = &self.restore {
+            let mut action = 0;
+            let response=egui::Modal::new(egui::Id::unique("restore-confirm")).show(ui.ctx(),|ui|{
+                ui.set_width(360.);
+                ui.heading("Sustituir la biblioteca local");
+                ui.label(format!("Se cargarán {} registros ABIES y {} libros añadidos. Se conservará una copia del estado anterior y se actualizará el móvil si está conectado.",index.len(),lib.books.len()));
+                ui.horizontal(|ui|{
+                    if ui.button("Cancelar").clicked(){action=1;}
+                    if ui.button("Guardar copia y continuar").clicked(){action=2;}
+                });
+            });
+            if response.should_close() {
+                action = 1;
             }
-            self.dirty = false;
+            if action == 2 {
+                if self
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .backup(&self.index, &self.library, true)
+                    .is_ok()
+                {
+                    (self.index, self.library) = self.restore.take().unwrap();
+                    self.filter.clear();
+                    self.removed = None;
+                    self.refresh();
+                    self.home();
+                    self.commit(true);
+                } else {
+                    self.restore = None;
+                    self.error =
+                        Some("No se pudo guardar la copia previa. Se canceló la operación.");
+                }
+            } else if action == 1 {
+                self.restore = None;
+            }
         }
     }
 }
 
 impl Bookshelf {
+    fn commit(&mut self, replace: bool) {
+        self.dirty = false;
+        let db = self.db.as_mut().unwrap();
+        if db.save(&self.index, &self.library, replace).is_err() {
+            self.blocked = true;
+            return;
+        }
+        if db.backup(&self.index, &self.library, false).is_err() {
+            self.error = Some("Guardado en SQLite. Error al escribir la copia diaria.");
+        }
+        self.cloud.changed();
+    }
+
     fn refresh(&mut self) {
         self.index.merge(&self.library);
         self.read = self.index.items.iter().filter(|r| r.book.read).count();
@@ -253,69 +329,69 @@ impl Bookshelf {
             } else {
                 format!("{count} resultados")
             });
-            if self.index.path.as_os_str().is_empty() {
-                if ui.button("Elegir JSON").clicked() {
-                    self.choose_json();
+            ui.menu_button("Datos y copias", |ui| {
+                if ui.button("Importar catálogo ABIES").clicked() {
+                    ui.close();
+                    if let Some(path) = choose_file() {
+                        match local::Index::open(&path) {
+                            Ok(index) => self.restore = Some((index, self.library.clone())),
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
                 }
-            } else {
-                let linked = self
-                    .index
-                    .items
-                    .iter()
-                    .filter(|r| r.saved.is_none())
-                    .count();
-                ui.menu_button(format!("JSON · {linked}"), |ui| {
-                    ui.label(
-                        self.index
-                            .path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy(),
-                    );
-                    if ui.button("Elegir JSON").clicked() {
-                        ui.close();
-                        self.choose_json();
-                    }
-                    if ui.button("Recargar").clicked() {
-                        ui.close();
-                        match local::Index::restore() {
-                            Ok(index) => {
-                                self.index = index;
-                                self.refresh();
-                                self.home();
+                if ui.button("Exportar copia JSON").clicked() {
+                    ui.close();
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("mi-biblioteca.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                    {
+                        if path.extension().is_none_or(|e| e != "json") || path == self.index.path {
+                            self.error = Some("Elige otro archivo con extensión .json.");
+                        } else if let Some(db) = &self.db {
+                            if db.export(&self.index, &self.library, &path).is_ok() {
+                                self.notice = "Copia exportada".into();
+                            } else {
+                                self.error = Some("No se pudo exportar la copia.");
                             }
-                            Err(message) => self.error = Some(message),
                         }
                     }
-                    if ui.button("Desvincular").clicked() {
-                        ui.close();
-                        match self.index.unlink() {
-                            Ok(()) => {
-                                self.refresh();
-                                self.home();
-                            }
-                            Err(message) => self.error = Some(message),
+                }
+                if ui.button("Restaurar copia JSON").clicked() {
+                    ui.close();
+                    if let Some(path) = choose_file() {
+                        match store::Backup::read(&path).and_then(|b| b.unpack()) {
+                            Ok(data) => self.restore = Some(data),
+                            Err(_) => self.error = Some("No es una copia válida de Mi biblioteca."),
                         }
                     }
-                });
+                }
+                if let Some(db) = &self.db {
+                    ui.separator();
+                    ui.label("SQLite y copias diarias");
+                    ui.label(db.dir.display().to_string());
+                    if ui.button("Abrir carpeta de copias").clicked() {
+                        ui.close();
+                        #[cfg(target_os = "macos")]
+                        let cmd = "open";
+                        #[cfg(windows)]
+                        let cmd = "explorer";
+                        let _ = std::process::Command::new(cmd)
+                            .arg(db.dir.join("copias"))
+                            .spawn();
+                    }
+                }
+            });
+            if ui.button("Sincronizar móvil").clicked() {
+                self.cloud.open = true;
+            }
+            if !self.notice.is_empty() {
+                ui.label(&self.notice);
+            }
+            if !self.cloud.status.is_empty() {
+                ui.label(&self.cloud.status);
             }
         });
-    }
-
-    fn choose_json(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Catálogo ABIES", &["json"])
-            .pick_file()
-        {
-            match local::Index::link(&path) {
-                Ok(index) => {
-                    self.index = index;
-                    self.refresh();
-                    self.home();
-                }
-                Err(message) => self.error = Some(message),
-            }
-        }
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -700,7 +776,7 @@ impl Bookshelf {
             illustration(
                 ui,
                 "Tu primer libro",
-                "Abre «Buscar libro nuevo» o elige tu archivo JSON.",
+                "Abre «Buscar libro nuevo» o importa un JSON en «Datos y copias».",
             );
             return;
         }
@@ -723,7 +799,7 @@ impl Bookshelf {
                         remove = Some(saved);
                     }
                 } else if record.book.local_id.is_none() {
-                    ui.label("JSON");
+                    ui.label("ABIES");
                 }
                 ui.checkbox(&mut read, "Leído");
             }) {

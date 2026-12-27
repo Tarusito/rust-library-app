@@ -1,0 +1,20 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "catalog": {
+      ".read": "auth != null && (auth.uid === '__WRITER__' || auth.uid === '__READER__')",
+      ".write": "auth != null && auth.uid === '__WRITER__' && newData.hasChildren(['head','items']) && ((!data.exists() && newData.child('head/rev').val() === 1) || (data.exists() && newData.child('head/rev').val() === data.child('head/rev').val() + 1))",
+      "head": {
+        ".validate": "newData.hasChildren(['rev','digest','updated','count']) && newData.child('rev').isNumber() && newData.child('updated').isNumber() && newData.child('count').isNumber() && newData.child('digest').isString()"
+      },
+      "items": {
+        ".indexOn": ["rev"],
+        "$id": {
+          ".validate": "newData.child('rev').val() === newData.parent().parent().child('head/rev').val() && (newData.child('deleted').val() === true || newData.child('title').isString())"
+        }
+      },
+      "$other": { ".validate": false }
+    }
+  }
+}

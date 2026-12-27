@@ -137,11 +137,15 @@ impl Index {
         self.items.len()
     }
     pub fn open(path: &Path) -> Result<Self, &'static str> {
-        let data = fs::read(path)
-            .map_err(|_| "No se encontró el JSON. Vuelve a vincularlo con «Elegir JSON».")?;
+        let data = fs::read(path).map_err(
+            |_| "No se pudo abrir el JSON de ABIES. Comprueba el archivo y sus permisos.",
+        )?;
         let entries: Vec<serde_json::Value> =
             serde_json::from_slice(data.strip_prefix(&[239, 187, 191]).unwrap_or(&data))
                 .map_err(|_| BAD)?;
+        Self::from_rows(path, entries)
+    }
+    pub fn from_rows(path: &Path, entries: Vec<serde_json::Value>) -> Result<Self, &'static str> {
         let entries = entries
             .into_iter()
             .map(|value| {
@@ -226,20 +230,6 @@ impl Index {
         let path: PathBuf =
             serde_json::from_slice(&fs::read(file).map_err(|_| BAD)?).map_err(|_| BAD)?;
         Self::open(&path)
-    }
-    pub fn link(path: &Path) -> Result<Self, &'static str> {
-        let index = Self::open(path)?;
-        fs::write(config()?, serde_json::to_vec(path).map_err(|_| BAD)?)
-            .map_err(|_| "No se pudo guardar la ruta del JSON.")?;
-        Ok(index)
-    }
-    pub fn unlink(&mut self) -> Result<(), &'static str> {
-        let f = config()?;
-        if f.exists() {
-            fs::remove_file(f).map_err(|_| "No se pudo desvincular el archivo.")?;
-        }
-        *self = Self::default();
-        Ok(())
     }
     pub fn find(&self, query: &Query) -> Vec<usize> {
         match query {
