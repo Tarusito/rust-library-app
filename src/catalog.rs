@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::{collections::HashMap, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Query {
     Title(String),
     Isbn(String),
@@ -56,6 +56,10 @@ struct Work {
     #[serde(default)]
     author_name: Vec<String>,
     first_publish_year: Option<i32>,
+    cover_i: Option<i64>,
+    key: Option<String>,
+    subtitle: Option<String>,
+    edition_count: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +68,8 @@ struct Edition {
     #[serde(default)]
     authors: Vec<Author>,
     publish_date: Option<String>,
+    #[serde(flatten)]
+    fields: std::collections::HashMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -76,14 +82,27 @@ fn titles(search: Search) -> Vec<Book> {
         .docs
         .into_iter()
         .filter(|w| !w.title.trim().is_empty())
-        .map(|w| Book {
-            title: w.title.trim().into(),
-            author: w.author_name.join(", "),
-            year: w
-                .first_publish_year
-                .map(|year| year.to_string())
-                .unwrap_or_default(),
-            ..Book::default()
+        .map(|w| {
+            let mut book = Book {
+                sources: vec!["Open Library".into()],
+                cover_id: w
+                    .cover_i
+                    .and_then(|id| u64::try_from(id).ok())
+                    .filter(|id| *id > 0),
+                title: w.title.trim().into(),
+                author: w.author_name.join(", "),
+                year: w
+                    .first_publish_year
+                    .map(|year| year.to_string())
+                    .unwrap_or_default(),
+                ..Book::default()
+            };
+            book.field("Subtitulo", &w.subtitle.unwrap_or_default());
+            book.field("Obra Open Library", &w.key.unwrap_or_default());
+            if let Some(n) = w.edition_count {
+                book.field("Ediciones conocidas", &n.to_string());
+            }
+            book
         })
         .collect()
 }
@@ -92,17 +111,75 @@ fn edition(mut records: HashMap<String, Edition>, isbn: String) -> Vec<Book> {
     records
         .remove(&format!("ISBN:{isbn}"))
         .filter(|e| !e.title.trim().is_empty())
-        .map(|e| Book {
-            title: e.title.trim().into(),
-            author: e
-                .authors
-                .into_iter()
-                .map(|a| a.name)
-                .collect::<Vec<_>>()
-                .join(", "),
-            year: e.publish_date.unwrap_or_default(),
-            isbn,
-            ..Book::default()
+        .map(|e| {
+            let f = e.fields;
+            let names = |key: &str| {
+                f.get(key)
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.get("name")?.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
+            let mut book = Book {
+                sources: vec!["Open Library".into()],
+                publisher: names("publishers"),
+                cover_id: f
+                    .get("cover")
+                    .and_then(|v| v.get("medium"))
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.rsplit('/').next()?.strip_suffix("-M.jpg")?.parse().ok()),
+                title: e.title.trim().into(),
+                author: e
+                    .authors
+                    .into_iter()
+                    .map(|a| a.name)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                year: e.publish_date.unwrap_or_default(),
+                isbn,
+                ..Book::default()
+            };
+            for (key, label) in [
+                ("publish_places", "LugarEdición"),
+                ("subjects", "Descriptores"),
+                ("series", "Colección"),
+            ] {
+                book.field(label, &names(key));
+            }
+            for (key, label) in [
+                ("subtitle", "Subtitulo"),
+                ("key", "Edición Open Library"),
+                ("notes", "Notas"),
+                ("pagination", "Extensión"),
+                ("by_statement", "RestoPortada"),
+                ("weight", "Peso"),
+                ("physical_format", "Formato"),
+                ("edition_name", "Edición"),
+            ] {
+                if let Some(value) = f.get(key).and_then(|v| v.as_str()) {
+                    book.field(label, value);
+                }
+            }
+            if let Some(pages) = f.get("number_of_pages").and_then(|v| v.as_u64()) {
+                book.field("Páginas", &pages.to_string());
+            }
+            if let Some(ids) = f.get("identifiers").and_then(|v| v.as_object()) {
+                for (key, list) in ids {
+                    if let Some(vals) = list.as_array() {
+                        book.field(
+                            &format!("Identificador · {key}"),
+                            &vals
+                                .iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        );
+                    }
+                }
+            }
+            book
         })
         .into_iter()
         .collect()
@@ -117,7 +194,10 @@ pub fn search(query: Query) -> Result<Vec<Book>, &'static str> {
                 .get("https://openlibrary.org/search.json")
                 .query("title", title)
                 .query("lang", "es")
-                .query("fields", "title,author_name,first_publish_year")
+                .query(
+                    "fields",
+                    "title,author_name,first_publish_year,cover_i,key,subtitle,edition_count",
+                )
                 .query("limit", "12");
             get_json(request).map(titles)
         }
@@ -148,7 +228,7 @@ fn get_json<T: serde::de::DeserializeOwned>(
 
 pub fn client() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .user_agent("RustLibraryApp/0.4 (https://github.com/Tarusito/rust-library-app)")
+        .user_agent("RustLibraryApp/0.5 (https://github.com/Tarusito/rust-library-app)")
         .timeout_global(Some(Duration::from_secs(12)))
         .tls_config(
             TlsConfig::builder()

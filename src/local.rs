@@ -90,7 +90,14 @@ impl Index {
             }
             added.push(Record {
                 title: normalize(&b.title),
-                text: normalize(&format!("{} {} {}", b.title, b.author, b.publisher)),
+                text: normalize(&format!(
+                    "{} {} {} {} {}",
+                    b.title,
+                    b.author,
+                    b.publisher,
+                    b.year,
+                    b.extra_search()
+                )),
                 book: b.clone(),
                 saved: Some(i),
                 key: String::new(),
@@ -132,33 +139,60 @@ impl Index {
     pub fn open(path: &Path) -> Result<Self, &'static str> {
         let data = fs::read(path)
             .map_err(|_| "No se encontró el JSON. Vuelve a vincularlo con «Elegir JSON».")?;
-        let entries: Vec<Entry> =
+        let entries: Vec<serde_json::Value> =
             serde_json::from_slice(data.strip_prefix(&[239, 187, 191]).unwrap_or(&data))
                 .map_err(|_| BAD)?;
+        let entries = entries
+            .into_iter()
+            .map(|value| {
+                let entry = Entry::deserialize(&value).map_err(|_| BAD)?;
+                Ok((entry, value))
+            })
+            .collect::<Result<Vec<_>, &str>>()?;
         let items: Vec<_> = entries
             .into_iter()
-            .filter(|e| !e.title.trim().is_empty())
+            .filter(|(e, _)| !e.title.trim().is_empty())
             .enumerate()
-            .map(|(i, e)| {
+            .map(|(i, (e, value))| {
                 let isbn = [e.primary, e.copy, e.secondary]
                     .iter()
                     .find_map(|s| isbn13(s).ok())
                     .unwrap_or_default();
                 let title = normalize(&e.title);
-                let text = format!(
-                    "{title} {} {}",
-                    normalize(&e.author),
-                    normalize(&e.publisher)
-                );
-                let book = Book {
+                let mut book = Book {
+                    sources: vec!["ABIES".into()],
                     title: e.title,
                     author: e.author,
                     year: e.year,
                     publisher: e.publisher,
                     local_id: e.id,
                     isbn,
-                    read: false,
+                    ..Book::default()
                 };
+                if let Some(fields) = value.as_object() {
+                    for (key, v) in fields {
+                        if !matches!(
+                            key.as_str(),
+                            "ABIES" | "Titulo" | "Autor" | "ISBN" | "Año" | "Editorial" | "ID"
+                        ) {
+                            match v {
+                                serde_json::Value::String(text) => book.field(key, text),
+                                serde_json::Value::Null => (),
+                                serde_json::Value::Array(a) if a.is_empty() => (),
+                                _ => book.field(key, &v.to_string()),
+                            }
+                        }
+                    }
+                }
+                book.original = Some(std::sync::Arc::new(value));
+                let text = normalize(&format!(
+                    "{} {} {} {} {}",
+                    title,
+                    book.author,
+                    book.publisher,
+                    book.year,
+                    book.extra_search()
+                ));
                 let key = format!(
                     "{}|{:?}|{}|{}",
                     path.display(),
@@ -272,7 +306,12 @@ mod tests {
         let index = Index::restore().unwrap();
         assert!(index.len() > 0);
         let mut with_code = 0;
-        for item in &index.items {
+        let data = fs::read(&index.path).unwrap();
+        let original: Vec<serde_json::Value> =
+            serde_json::from_slice(data.strip_prefix(&[239, 187, 191]).unwrap_or(&data)).unwrap();
+        assert_eq!(original.len(), index.len());
+        for (item, value) in index.items.iter().zip(&original) {
+            assert_eq!(item.book.original.as_deref(), Some(value));
             assert!(
                 index
                     .find(&Query::parse(&item.book.title).unwrap())

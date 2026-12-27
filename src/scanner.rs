@@ -32,6 +32,42 @@ fn decode(gray: &GrayImage) -> Result<String, &'static str> {
     isbn13(code.getText()).map_err(|_| "El código leído no corresponde al ISBN de un libro.")
 }
 
+// Decode at full horizontal resolution. Sample across the frame so the
+// decoder sees bars even when the ISBN is not exactly in the centre.
+fn scan_lines(data: &[u8], w: usize, h: usize) -> Option<String> {
+    if w < 95 || h < 8 || data.len() != w.checked_mul(h)? {
+        return None;
+    }
+    let n = 48.min(h);
+    let mut rows = Vec::with_capacity(n * w);
+    for line in 0..n {
+        let start = ((2 * line + 1) * h / (2 * n)) * w;
+        rows.extend_from_slice(&data[start..start + w]);
+    }
+    let read = |pixels: &[u8]| {
+        let item =
+            helpers::detect_in_luma_slice(pixels, w as u32, n as u32, Some(BarcodeFormat::EAN_13))
+                .ok()?;
+        isbn13(item.getText()).ok()
+    };
+    if let Some(code) = read(&rows) {
+        return Some(code);
+    }
+    // A locally adaptive threshold reduces glare and boosts blurred bars.
+    let mut out = rows.clone();
+    for (row, dst) in rows.chunks_exact(w).zip(out.chunks_exact_mut(w)) {
+        let mut sum: i32 = row[..15].iter().map(|&v| i32::from(v)).sum();
+        for x in 7..w - 7 {
+            let contrast = i32::from(row[x]) * 15 - sum;
+            dst[x] = if contrast < -45 { 0 } else { 255 };
+            if x + 8 < w {
+                sum += i32::from(row[x + 8]) - i32::from(row[x - 7]);
+            }
+        }
+    }
+    read(&out)
+}
+
 pub fn photo(path: &Path) -> Result<String, &'static str> {
     let reader = || ImageReader::open(path).map_err(|_| BAD_IMAGE);
     let (width, height) = reader()?.into_dimensions().map_err(|_| BAD_IMAGE)?;
@@ -44,7 +80,11 @@ pub fn photo(path: &Path) -> Result<String, &'static str> {
     } else {
         image.into_luma8()
     };
-    decode(&gray).or_else(|_| decode(&image::imageops::rotate90(&gray)))
+    decode(&gray)
+        .or_else(|_| {
+            scan_lines(&gray, gray.width() as usize, gray.height() as usize).ok_or(NO_CODE)
+        })
+        .or_else(|_| decode(&image::imageops::rotate90(&gray)))
 }
 
 pub enum Event {
@@ -137,6 +177,18 @@ mod tests {
             image::Luma([if ink { 0 } else { 255 }])
         });
         assert_eq!(decode(&barcode).unwrap(), "9780306406157");
+        assert_eq!(
+            scan_lines(&barcode, 476, 160).as_deref(),
+            Some("9780306406157")
+        );
+        let mut frame = GrayImage::from_pixel(1920, 1080, image::Luma([192]));
+        let blurred = image::imageops::blur(&barcode, 1.3);
+        image::imageops::replace(&mut frame, &blurred, 645, 710);
+        assert_eq!(
+            scan_lines(&frame, 1920, 1080).as_deref(),
+            Some("9780306406157")
+        );
+        assert!(scan_lines(&[70; 1024], 128, 8).is_none());
         assert!(decode(&GrayImage::new(400, 200)).is_err());
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("photo.jpg");

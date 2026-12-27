@@ -2,9 +2,11 @@
 
 mod bne;
 mod catalog;
+mod details;
 mod library;
 mod local;
 mod scanner;
+mod search;
 mod spain;
 mod view;
 
@@ -48,28 +50,13 @@ fn main() -> eframe::Result {
     )
 }
 
-#[derive(Default, Clone, Copy, PartialEq)]
-enum Source {
-    #[default]
-    Bne,
-    Open,
-}
-impl Source {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Bne => "BNE",
-            Self::Open => "Open Library",
-        }
-    }
-}
-
 #[derive(Default)]
 enum Page {
     #[default]
     Shelf,
     Manual(Book),
     Results(Vec<Book>),
-    Searching(Receiver<Result<Vec<Book>, &'static str>>),
+    Searching(Receiver<Result<search::Results, &'static str>>),
     Scanning {
         events: Receiver<scanner::Event>,
         camera: bool,
@@ -88,7 +75,7 @@ struct Bookshelf {
     focus: bool,
     spain: bool,
     index: local::Index,
-    source: Source,
+    details: Option<details::Details>,
     visible: usize,
     new_book: bool,
     filter: String,
@@ -103,7 +90,11 @@ impl eframe::App for Bookshelf {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.poll(ui.ctx());
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if matches!(self.page, Page::Scanning { .. }) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(75));
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.details.take().is_none() {
             self.home();
         }
         egui::CentralPanel::default()
@@ -131,6 +122,11 @@ impl eframe::App for Bookshelf {
                         self.content(ui);
                     });
             });
+        if let Some(d) = &mut self.details
+            && !d.show(ui.ctx())
+        {
+            self.details = None;
+        }
         if self.dirty {
             if let Some(storage) = frame.storage_mut() {
                 self.save(storage);
@@ -195,15 +191,10 @@ impl Bookshelf {
         self.spain = matches!(&query, Query::Spain(_));
         self.error = None;
         self.visible = 25;
-        let use_bne = self.source == Source::Bne && !self.spain;
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(if use_bne {
-                bne::search(query)
-            } else {
-                catalog::search(query)
-            });
+            let _ = tx.send(search::lookup(query));
             ctx.request_repaint();
         });
         self.page = Page::Searching(rx);
@@ -212,8 +203,9 @@ impl Bookshelf {
     fn poll(&mut self, ctx: &egui::Context) {
         let error = match &mut self.page {
             Page::Searching(rx) => match rx.try_recv() {
-                Ok(Ok(books)) => {
-                    self.page = Page::Results(books);
+                Ok(Ok(result)) => {
+                    self.error = result.warning;
+                    self.page = Page::Results(result.books);
                     return;
                 }
                 Ok(Err(message)) => message,
@@ -384,19 +376,8 @@ impl Bookshelf {
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Buscar en");
-                for src in [Source::Bne, Source::Open] {
-                    let label = if src == Source::Bne {
-                        "Biblioteca Nacional de España"
-                    } else {
-                        src.name()
-                    };
-                    if ui.selectable_value(&mut self.source, src, label).changed() {
-                        self.error = None;
-                        if matches!(self.page, Page::Results(_)) {
-                            self.search(ui.ctx());
-                        }
-                    }
-                }
+                source_tag(ui, "BNE");
+                source_tag(ui, "Open Library");
             });
             ui.horizontal(|ui| {
                 let field = ui.add_sized(
@@ -472,6 +453,10 @@ impl Bookshelf {
             self.error = Some("Este libro ya está en Mis libros.");
             return;
         }
+        if book.sources.is_empty() {
+            book.sources.push("Manual".into());
+        }
+        book.fields.retain(|_, s| !s.trim().is_empty());
         match self.library.add(book) {
             Ok(()) => {
                 self.dirty = true;
@@ -511,15 +496,12 @@ impl Bookshelf {
             return;
         }
         let title = match &self.page {
+            Page::Manual(book) if !book.sources.is_empty() => "Completar ficha",
             Page::Manual(_) => "Añadir a mano",
             Page::Results(_) if self.spain => "Resultados de ISBN España",
-            Page::Results(_) if self.source == Source::Bne => "Resultados de la BNE",
-            Page::Searching(_) if self.source == Source::Bne && !self.spain => {
-                "Buscando en la BNE…"
-            }
             Page::Searching(_) if self.spain => "Buscando en ISBN España…",
-            Page::Results(_) => "Resultados de Open Library",
-            Page::Searching(_) => "Buscando en Open Library…",
+            Page::Results(_) => "Resultados de los catálogos",
+            Page::Searching(_) => "Consultando BNE y Open Library…",
             Page::Scanning { camera: true, .. } => "Escanear ISBN",
             _ => "Leyendo la foto…",
         };
@@ -535,6 +517,7 @@ impl Bookshelf {
             return;
         }
         let mut selected = None;
+        let mut draft = None;
         let mut spain_lookup = None;
         match &mut self.page {
             Page::Manual(book) => {
@@ -542,6 +525,8 @@ impl Bookshelf {
                     (&mut book.title, "Título"),
                     (&mut book.author, "Autoría (opcional)"),
                     (&mut book.isbn, "ISBN (opcional)"),
+                    (&mut book.publisher, "Editorial"),
+                    (&mut book.year, "Año"),
                 ] {
                     ui.label(label);
                     ui.add(
@@ -551,13 +536,59 @@ impl Bookshelf {
                             .margin(8),
                     );
                 }
+                ui.collapsing("Más datos del libro y del ejemplar", |ui| {
+                    for key in [
+                        "Subtitulo",
+                        "Colección",
+                        "NúmeroColección",
+                        "Edición",
+                        "LugarEdición",
+                        "País",
+                        "Lengua",
+                        "DepósitoLegal",
+                        "Extensión",
+                        "Dimensiones",
+                        "TipoFondo",
+                        "TipoEjemplar",
+                        "Signatura",
+                        "NumeroRegistro",
+                        "CódigoEjemplar",
+                        "Ubicación",
+                        "Procedencia",
+                        "Notas",
+                        "NotasEjemplar",
+                        "RestoPortada",
+                        "Autores",
+                        "CaracterísticasFísicas",
+                        "CodigoPaís",
+                        "CodigoLengua",
+                        "ISBN2",
+                        "ISBNEjemplar",
+                        "Descriptores",
+                        "CDUs",
+                        "Aplicaciones",
+                        "Fecha",
+                        "CódigoExterno",
+                        "CódigoLocal",
+                        "Lote",
+                        "Importe",
+                        "Moneda",
+                    ] {
+                        ui.label(details::label(key));
+                        ui.add(
+                            egui::TextEdit::singleline(book.fields.entry(key.into()).or_default())
+                                .desired_width(f32::INFINITY)
+                                .char_limit(500),
+                        );
+                    }
+                });
                 if primary(ui, "Guardar libro", 130., 36.) {
                     selected = Some(book.clone());
                 }
             }
             Page::Results(books) => {
                 if books.is_empty() {
-                    ui.label("Sin resultados. Prueba otro catálogo arriba o usa «Añadir a mano».");
+                    ui.label("Sin resultados. Prueba con otro título o usa «Añadir a mano».");
                     if !self.spain
                         && let Ok(Query::Isbn(code)) = Query::parse(&self.query)
                         && primary(ui, "Buscar en ISBN España", 200., 36.)
@@ -570,14 +601,25 @@ impl Bookshelf {
                 }
                 for book in books.iter().take(self.visible) {
                     let saved = self.index.contains(book);
-                    book_row(ui, book, |ui| {
-                        ui.add_enabled_ui(!saved, |ui| {
-                            if primary(ui, if saved { "Ya guardado" } else { "Guardar" }, 116., 32.)
-                            {
-                                selected = Some(book.clone());
+                    if book_row(ui, book, |ui| {
+                        ui.vertical(|ui| {
+                            ui.add_enabled_ui(!saved, |ui| {
+                                if primary(
+                                    ui,
+                                    if saved { "Ya guardado" } else { "Guardar" },
+                                    116.,
+                                    32.,
+                                ) {
+                                    selected = Some(book.clone());
+                                }
+                            });
+                            if !saved && ui.link("Completar ficha").clicked() {
+                                draft = Some(book.clone());
                             }
                         });
-                    });
+                    }) {
+                        self.details = Some(details::Details::new(book));
+                    }
                 }
                 if books.len() > self.visible && ui.button("Mostrar más").clicked() {
                     self.visible += 25;
@@ -591,15 +633,27 @@ impl Bookshelf {
             } => {
                 if *camera {
                     ui.label(
-                        "Centra el código completo y acerca o aleja el libro hasta verlo nítido.",
+                        "Centra las barras en el recuadro. Si se ven borrosas, aleja un poco el libro.",
                     );
                 }
                 ui.vertical_centered(|ui| {
                     if let Some(texture) = preview {
-                        ui.add(
-                            egui::Image::new(&*texture)
-                                .max_width(ui.available_width())
-                                .corner_radius(8),
+                        let rect = ui
+                            .add(
+                                egui::Image::new(&*texture)
+                                    .max_width(ui.available_width())
+                                    .corner_radius(8),
+                            )
+                            .rect;
+                        let guide = egui::Rect::from_center_size(
+                            rect.center(),
+                            rect.size() * vec2(0.7, 0.38),
+                        );
+                        ui.painter().rect_stroke(
+                            guide,
+                            8,
+                            egui::Stroke::new(2., Color32::WHITE),
+                            egui::StrokeKind::Inside,
                         );
                     } else {
                         ui.spinner();
@@ -612,6 +666,10 @@ impl Bookshelf {
                 });
             }
             Page::Shelf => {}
+        }
+        if let Some(book) = draft {
+            self.page = Page::Manual(book);
+            self.error = None;
         }
         if let Some(query) = spain_lookup {
             self.lookup(ui.ctx(), query);
@@ -659,7 +717,7 @@ impl Bookshelf {
         for &i in self.matches.iter().take(self.visible) {
             let record = &self.index.items[i];
             let mut read = record.book.read;
-            book_row(ui, &record.book, |ui| {
+            if book_row(ui, &record.book, |ui| {
                 if let Some(saved) = record.saved {
                     if ui.button("Quitar").clicked() {
                         remove = Some(saved);
@@ -668,7 +726,9 @@ impl Bookshelf {
                     ui.label("JSON");
                 }
                 ui.checkbox(&mut read, "Leído");
-            });
+            }) {
+                self.details = Some(details::Details::new(&record.book));
+            }
             if read != record.book.read {
                 if read {
                     self.read += 1;
@@ -767,7 +827,22 @@ mod tests {
             .find(|b| b.title.contains("Balzac"))
             .unwrap()
             .clone();
+        assert!(
+            books
+                .iter()
+                .any(|b| b.sources.iter().any(|s| s == "Open Library"))
+        );
+        assert!(books.iter().any(|b| b.sources.iter().any(|s| s == "BNE")));
+        let merged = books
+            .iter()
+            .find(|b| b.sources.len() == 2)
+            .expect("Falta la coincidencia entre fuentes");
+        assert!(merged.cover_id.is_some());
+        assert!(merged.fields.contains_key("ID BNE"));
+        assert!(merged.fields.contains_key("Páginas"));
         app.add(book);
+        let saved: Library = ron::from_str(&ron::to_string(&app.library).unwrap()).unwrap();
+        assert_eq!(saved.books[0].fields, app.library.books[0].fields);
         assert!(!app.new_book);
         assert_eq!(app.index.items[0].book.isbn, "9788478886500");
     }

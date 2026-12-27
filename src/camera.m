@@ -42,8 +42,14 @@ void *book_camera_open(int *error) {
         camera.session = session;
         if (!input || ![session canAddInput:input]) return NULL;
         [session addInput:input];
-        if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720])
+        if ([session canSetSessionPreset:AVCaptureSessionPreset1920x1080])
+            session.sessionPreset = AVCaptureSessionPreset1920x1080;
+        else if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720])
             session.sessionPreset = AVCaptureSessionPreset1280x720;
+        if ([device isFocusModeSupported:AVCaptureFocusModeContinuousAutoFocus] && [device lockForConfiguration:nil]) {
+            device.focusMode = AVCaptureFocusModeContinuousAutoFocus;
+            [device unlockForConfiguration];
+        }
         AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
         output.alwaysDiscardsLateVideoFrames = YES;
         output.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
@@ -77,9 +83,10 @@ static void recognize(CVPixelBufferRef buffer, uint8_t *code) {
     }
 }
 
-// Both buffers are supplied by the Rust worker. Respect the row padding of
+// Output buffers are supplied by the Rust worker. Respect the row padding of
 // the actual device and keep full resolution for Vision.
-int book_camera_frame(void *handle, uint8_t *rgb, size_t width, size_t height, uint8_t *code) {
+int book_camera_frame(void *handle, uint8_t *rgb, size_t width, size_t height, uint8_t *code,
+                      uint8_t *luma, size_t capacity, size_t *dims) {
     @autoreleasepool {
         BookCamera *camera = (__bridge BookCamera *)handle;
         id __attribute__((objc_precise_lifetime)) frame;
@@ -94,6 +101,20 @@ int book_camera_frame(void *handle, uint8_t *rgb, size_t width, size_t height, u
         size_t w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer);
         size_t stride = CVPixelBufferGetBytesPerRow(buffer);
         const uint8_t *base = CVPixelBufferGetBaseAddress(buffer);
+        if (!base || !w || !h || w > capacity / h || stride < w * 4) {
+            CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+            return -1;
+        }
+        dims[0] = w;
+        dims[1] = h;
+        // Extract luminance at sensor resolution before resizing the preview.
+        for (size_t y = 0; y < h; y++) {
+            const uint8_t *row = base + y * stride;
+            for (size_t x = 0; x < w; x++) {
+                const uint8_t *px = row + x * 4;
+                luma[y*w+x] = (77*px[2] + 150*px[1] + 29*px[0]) >> 8;
+            }
+        }
         double scale = MIN((double)width / w, (double)height / h);
         size_t dw = MIN(width, (size_t)(w * scale)), dh = MIN(height, (size_t)(h * scale));
         for (size_t y = 0; y < dh; y++) {

@@ -12,11 +12,13 @@ Cada ejemplar del JSON ya cuenta como guardado. La app conserva el archivo en mo
 
 ## Buscar libro nuevo
 
-En esta pestaña puedes consultar la [Biblioteca Nacional de España](https://apidatosabiertos.bne.es/api/) o **Open Library**. El escáner y las fotos buscan en el catálogo en línea seleccionado. Si el ISBN ya está en la biblioteca, aparece un aviso con acceso al ejemplar. Cambiar de catálogo en los resultados repite la búsqueda.
+Cada consulta por título, ISBN, cámara o foto busca a la vez en la [Biblioteca Nacional de España](https://apidatosabiertos.bne.es/api/) y en **Open Library**. Las etiquetas identifican la fuente de cada resultado. Si ambas devuelven el mismo ISBN y título normalizado, y los años son compatibles, la ficha combina la información y conserva ambas etiquetas. Si falla un servicio puedes seguir usando los resultados del otro.
+
+Puedes usar **Completar ficha** antes de guardar para añadir la signatura, el número de registro, la ubicación u otros datos del ejemplar. Pulsa **Ver ficha** para consultar los datos bibliográficos y de ejemplar. En las fichas del JSON, **Registro original** permite desplegar todos los campos, incluidos los datos anidados de ABIES. **Ver portada en Open Library** solicita la imagen al pulsar el botón, mediante el identificador de portada o el ISBN. La imagen puede corresponder a otra impresión y no todos los libros tienen una.
 
 - **Título**. Escribe el nombre, pulsa **Buscar** o Enter y selecciona **Guardar** en la ficha correcta. Una búsqueda por título identifica una obra. Para registrar una edición concreta, usa el ISBN.
 - **ISBN**. Introduce 10 o 13 caracteres, con o sin espacios y guiones. Los lectores USB que funcionan como teclado pueden escribir el código directamente en el buscador.
-- **Escanear**. Permite el uso de la cámara y centra el código EAN-13 completo en horizontal. Al reconocerlo, la aplicación busca la edición. Pulsa Esc o **Cancelar** para cancelar.
+- **Escanear**. Permite el uso de la cámara y centra el código EAN-13 completo en horizontal dentro del recuadro. En macOS se usan Vision y el lector de barras de Rust sobre los fotogramas a resolución completa. Al reconocerlo, la aplicación busca la edición. Pulsa Esc o **Cancelar** para cancelar.
 - **Abrir foto**. Elige un JPG, PNG o WebP de hasta 32 megapíxeles con el código enfocado.
 - **Añadir a mano**. Rellena el título y, si los tienes, el autor y el ISBN. También funciona sin internet. Si acabas de buscar un ISBN válido, aparecerá ya escrito en la ficha.
 
@@ -24,9 +26,9 @@ La casilla **Leído** actualiza el progreso. **Quitar** retira un libro añadido
 
 ## Catálogos y privacidad
 
-La aplicación consulta [Open Library por título](https://openlibrary.org/dev/docs/api/search) o [por ISBN](https://openlibrary.org/dev/docs/api/books). Si no hay resultados para el ISBN, **Buscar en ISBN España** permite consultarlo en el [catálogo del Ministerio de Cultura](https://www.cultura.gob.es/cultura/libro/isbn/base-de-datos-de-libros). Esta segunda consulta depende del formato del formulario público del Ministerio.
+La aplicación consulta [Open Library por título](https://openlibrary.org/dev/docs/api/search) o [por ISBN](https://openlibrary.org/dev/docs/api/books). Si no hay resultados para el ISBN, **Buscar en ISBN España** permite consultarlo en el [catálogo del Ministerio de Cultura](https://www.cultura.gob.es/cultura/libro/isbn/base-de-datos-de-libros). Esta consulta adicional depende del formato del formulario público del Ministerio.
 
-La cámara y las fotos se procesan en memoria en el dispositivo. En la búsqueda local no se envía ninguna consulta. Al elegir una fuente externa solo se transmite la búsqueda, junto con los datos habituales de una solicitud web. No se suben imágenes ni se sincroniza la colección entre ordenadores. No se necesitan claves de API.
+La cámara y las fotos se procesan en memoria en el dispositivo. En la búsqueda local no se envía ninguna consulta. La búsqueda de libros nuevos envía la consulta a los dos catálogos. Las [portadas](https://openlibrary.org/dev/docs/api/covers) se consultan individualmente y se descartan al cerrar la ficha. No se suben imágenes ni se sincroniza la colección entre ordenadores. No se necesitan claves de API.
 
 ## Compilar
 

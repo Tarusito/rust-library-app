@@ -17,9 +17,46 @@ pub struct Book {
     pub year: String,
     pub isbn: String,
     pub read: bool,
+    pub sources: Vec<String>,
+    pub fields: std::collections::BTreeMap<String, String>,
+    pub cover_id: Option<u64>,
+    // ABIES is read-only. Keep nested fields and nulls without copying them into app storage.
+    #[serde(skip)]
+    pub original: Option<std::sync::Arc<serde_json::Value>>,
 }
 
 impl Book {
+    pub fn field(&mut self, label: &str, value: &str) {
+        if !value.trim().is_empty() {
+            self.fields
+                .insert(label.to_owned(), value.trim().replace(" /**/ ", " · "));
+        }
+    }
+
+    pub fn extra_search(&self) -> String {
+        self.fields
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "Subtitulo"
+                        | "Colección"
+                        | "CódigoExterno"
+                        | "CódigoLocal"
+                        | "CódigoEjemplar"
+                        | "NumeroRegistro"
+                        | "Signatura"
+                        | "Descriptores"
+                        | "Lengua"
+                        | "CDUs"
+                        | "Ubicación"
+                        | "Autores"
+                )
+            })
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
     pub fn same_edition(&self, other: &Self) -> bool {
         if !self.isbn.is_empty() && !other.isbn.is_empty() {
             return self.isbn == other.isbn;

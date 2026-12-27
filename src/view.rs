@@ -109,7 +109,22 @@ pub fn secondary(ui: &mut Ui, text: &str, icon: Icon) -> egui::Response {
     response
 }
 
-pub fn book_row(ui: &mut Ui, book: &Book, actions: impl FnOnce(&mut Ui)) {
+pub fn source_tag(ui: &mut Ui, name: &str) {
+    let (bg, fg) = match name {
+        "Open Library" => (Color::from_rgb(227, 235, 252), Color::from_rgb(44, 78, 143)),
+        "BNE" => (MINT, TEAL),
+        _ => (Color::from_rgb(244, 239, 221), Color::from_rgb(107, 76, 33)),
+    };
+    egui::Frame::new()
+        .fill(bg)
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(name).color(fg).size(12.).strong());
+        });
+}
+pub fn book_row(ui: &mut Ui, book: &Book, actions: impl FnOnce(&mut Ui)) -> bool {
+    let mut details = false;
     egui::Frame::new()
         .fill(Color::WHITE)
         .stroke(Stroke::new(1., RULE))
@@ -142,8 +157,15 @@ pub fn book_row(ui: &mut Ui, book: &Book, actions: impl FnOnce(&mut Ui)) {
                     if !detail.is_empty() {
                         ui.add(egui::Label::new(RichText::new(detail).color(MUTED)).wrap());
                     }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        for source in &book.sources {
+                            source_tag(ui, source);
+                        }
+                        details = ui.link("Ver ficha").clicked();
+                    });
                     if let Some(id) = book.local_id {
-                        ui.label(RichText::new(format!("ABIES · {id}")).color(MUTED));
+                        ui.label(RichText::new(format!("Ejemplar · {id}")).color(MUTED));
                     }
                     if !book.isbn.is_empty() {
                         ui.label(RichText::new(format!("ISBN {}", book.isbn)).color(MUTED));
@@ -152,6 +174,7 @@ pub fn book_row(ui: &mut Ui, book: &Book, actions: impl FnOnce(&mut Ui)) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
             });
         });
+    details
 }
 
 pub fn illustration(ui: &mut Ui, title: &str, subtitle: &str) {

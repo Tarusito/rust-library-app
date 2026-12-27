@@ -72,6 +72,7 @@ fn parse(html: &str, isbn: &str) -> Result<Vec<Book>, &'static str> {
             .filter(|s| s.len() == 4 && s.bytes().all(|c| c.is_ascii_digit()))
             .unwrap_or_default();
         return Ok(vec![Book {
+            sources: vec!["ISBN España".into()],
             title,
             author,
             year,
