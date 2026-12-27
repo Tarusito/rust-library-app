@@ -21,3 +21,13 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable build --locked
+      - name: Compilar ejecutable de Windows
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        run: cargo +stable build --release --locked
+      - name: Adjuntar ejecutable de Windows
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mi-biblioteca-Windows
+          path: target/release/rust-library-app.exe
+          if-no-files-found: error

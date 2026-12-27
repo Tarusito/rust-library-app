@@ -5,30 +5,44 @@ pub struct Library {
     pub books: Vec<Book>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Book {
     pub title: String,
+    pub author: String,
+    pub year: String,
+    pub isbn: String,
     pub read: bool,
 }
 
 impl Library {
-    pub fn add(&mut self, title: &str) -> Result<(), &'static str> {
-        let title = title.trim();
-        if title.is_empty() {
+    pub fn contains(&self, candidate: &Book) -> bool {
+        self.books.iter().any(|book| {
+            if !candidate.isbn.is_empty() && !book.isbn.is_empty() {
+                return candidate.isbn == book.isbn;
+            }
+            book.title.to_lowercase() == candidate.title.trim().to_lowercase()
+                && (book.author.is_empty()
+                    || candidate.author.is_empty()
+                    || book.author.to_lowercase() == candidate.author.trim().to_lowercase())
+        })
+    }
+
+    pub fn add(&mut self, mut book: Book) -> Result<(), &'static str> {
+        book.title = book.title.trim().into();
+        book.author = book.author.trim().into();
+        if book.title.is_empty() {
             return Err("Escribe un título.");
         }
-        let key = title.to_lowercase();
-        if self
-            .books
-            .iter()
-            .any(|book| book.title.to_lowercase() == key)
-        {
-            return Err("Este título ya está en tu biblioteca.");
+        if !book.isbn.trim().is_empty() {
+            book.isbn = isbn13(&book.isbn)?;
+        } else {
+            book.isbn.clear();
         }
-        self.books.push(Book {
-            title: title.into(),
-            read: false,
-        });
+        if self.contains(&book) {
+            return Err("Este libro ya está en tu biblioteca.");
+        }
+        self.books.insert(0, book);
         Ok(())
     }
 
@@ -37,32 +51,111 @@ impl Library {
     }
 }
 
+const INVALID: &str = "ISBN incorrecto. Revisa los 10 o 13 caracteres y el dígito de control.";
+
+pub fn isbn13(text: &str) -> Result<String, &'static str> {
+    let mut digits: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
+    if digits.len() == 10 && digits.is_ascii() {
+        let mut sum = 0;
+        for (i, c) in digits.chars().enumerate() {
+            let digit = match c {
+                'X' | 'x' if i == 9 => 10,
+                _ => c.to_digit(10).ok_or(INVALID)?,
+            };
+            sum += digit * (10 - i as u32);
+        }
+        if sum % 11 != 0 {
+            return Err(INVALID);
+        }
+        digits = format!("978{}", &digits[..9]);
+        digits.push(check_digit(&digits));
+    }
+    if digits.len() != 13
+        || !digits.bytes().all(|c| c.is_ascii_digit())
+        || !(digits.starts_with("978") || digits.starts_with("979"))
+        || digits.starts_with("9790")
+        || !digits.ends_with(check_digit(&digits[..12]))
+    {
+        return Err(INVALID);
+    }
+    Ok(digits)
+}
+
+fn check_digit(prefix: &str) -> char {
+    let sum: u32 = prefix
+        .bytes()
+        .zip([1, 3].into_iter().cycle())
+        .map(|(c, weight)| u32::from(c - b'0') * weight)
+        .sum();
+    char::from(b'0' + ((10 - sum % 10) % 10) as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn book(title: &str, isbn: &str) -> Book {
+        Book {
+            title: title.into(),
+            isbn: isbn.into(),
+            ..Book::default()
+        }
+    }
 
     #[test]
-    fn new_books_start_unread() {
+    fn converts_isbn10_including_x() {
+        assert_eq!(isbn13("0-306-40615-2").unwrap(), "9780306406157");
+        assert_eq!(isbn13(" 0 8044 2957 x ").unwrap(), "9780804429573");
+        assert_eq!(isbn13("978-0-306-40615-7").unwrap(), "9780306406157");
+    }
+
+    #[test]
+    fn invalid_numbers_and_other_products_are_rejected() {
+        for input in [
+            "",
+            "0306406153",
+            "9780306406156",
+            "4006381333931",
+            "97812X6406157",
+            "xxxxxxxxxx",
+        ] {
+            assert!(isbn13(input).is_err());
+        }
+    }
+
+    #[test]
+    fn duplicate_editions_are_rejected() {
         let mut library = Library::default();
-        library.add("  Dune  ").unwrap();
-        assert_eq!(library.books[0].title, "Dune");
+        library.add(book(" A ", "0306406152")).unwrap();
+        assert!(library.add(book("B", "9780306406157")).is_err());
+        library.add(book("A", "080442957X")).unwrap();
+        assert_eq!(library.books.len(), 2);
+    }
+
+    #[test]
+    fn titles_and_reading_progress() {
+        let mut library = Library::default();
+        assert!(library.add(book("  ", "")).is_err());
+        library.add(book(" El túnel  ", "")).unwrap();
+        assert!(library.add(book("EL TÚNEL", "")).is_err());
+        assert_eq!(library.books[0].title, "El túnel");
         assert_eq!(library.read_count(), 0);
         library.books[0].read = true;
         assert_eq!(library.read_count(), 1);
     }
 
     #[test]
-    fn blank_titles_are_rejected() {
-        let mut library = Library::default();
-        assert!(library.add(" \t ").is_err());
-        assert!(library.books.is_empty());
-    }
-
-    #[test]
-    fn duplicates_ignore_case_and_outer_whitespace() {
-        let mut library = Library::default();
-        library.add("El túnel").unwrap();
-        assert!(library.add("  EL TÚNEL ").is_err());
-        assert_eq!(library.books.len(), 1);
+    fn migrates_saved_books_and_keeps_new_fields() {
+        let mut library: Library = ron::from_str(r#"(books:[(title:"Dune",read:true)])"#).unwrap();
+        assert_eq!(library.read_count(), 1);
+        assert!(library.books[0].isbn.is_empty());
+        library.add(book("Otro", "0306406152")).unwrap();
+        let data = ron::to_string(&library).unwrap();
+        let restored: Library = ron::from_str(&data).unwrap();
+        assert_eq!(restored.books[0].isbn, "9780306406157");
+        assert_eq!(restored.books[1].title, "Dune");
+        assert!(restored.books[1].read);
     }
 }

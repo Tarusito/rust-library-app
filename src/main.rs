@@ -1,17 +1,22 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod catalog;
 mod library;
+mod scanner;
+mod spain;
+mod view;
 
-use eframe::egui::{self, Color32, RichText};
-use library::Library;
-
-const TEAL: Color32 = Color32::from_rgb(15, 105, 94);
+use catalog::Query;
+use eframe::egui::{self, Color32, vec2};
+use library::{Book, Library};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use view::*;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([580.0, 480.0])
-            .with_min_inner_size([360.0, 320.0]),
+            .with_inner_size([740.0, 620.0])
+            .with_min_inner_size([520.0, 430.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -21,7 +26,9 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_theme(egui::Theme::Light);
             let library = cc
                 .storage
-                .and_then(|storage| eframe::get_value(storage, eframe::APP_KEY))
+                .map(|s| eframe::try_get_value(s, eframe::APP_KEY))
+                .transpose()?
+                .flatten()
                 .unwrap_or_default();
             Ok(Box::new(Bookshelf {
                 library,
@@ -32,10 +39,29 @@ fn main() -> eframe::Result {
 }
 
 #[derive(Default)]
+enum Page {
+    #[default]
+    Shelf,
+    Manual(Book),
+    Results(Vec<Book>),
+    Searching(Receiver<Result<Vec<Book>, &'static str>>),
+    Scanning {
+        events: Receiver<scanner::Event>,
+        camera: bool,
+        preview: Option<egui::TextureHandle>,
+    },
+}
+
+#[derive(Default)]
 struct Bookshelf {
     library: Library,
-    title: String,
+    query: String,
+    page: Page,
     error: Option<&'static str>,
+    dirty: bool,
+    removed: Option<(usize, Book)>,
+    focus: bool,
+    spain: bool,
 }
 
 impl eframe::App for Bookshelf {
@@ -43,98 +69,338 @@ impl eframe::App for Bookshelf {
         eframe::set_value(storage, eframe::APP_KEY, &self.library);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let paper = Color32::from_rgb(248, 248, 243);
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.poll(ui.ctx());
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.home();
+        }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(paper).inner_margin(24))
+            .frame(egui::Frame::new().fill(PAPER).inner_margin(24))
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-                ui.label(RichText::new("Mi biblioteca").size(30.0).strong());
-                let total = self.library.books.len();
-                let read = self.library.read_count();
-                if total > 0 {
-                    ui.label(format!("Leídos  {read} de {total}"));
-                    ui.add(
-                        egui::ProgressBar::new(read as f32 / total as f32)
-                            .fill(TEAL)
-                            .desired_height(5.0),
-                    );
+                ui.spacing_mut().item_spacing = vec2(10., 10.);
+                ui.visuals_mut().override_text_color = Some(INK);
+                ui.visuals_mut().selection.bg_fill = TEAL;
+                header(ui, &self.library);
+                ui.add_space(6.);
+                self.toolbar(ui);
+                ui.add_space(5.);
+                ui.separator();
+                if let Some(message) = self.error {
+                    ui.colored_label(Color32::from_rgb(156, 55, 34), message);
                 }
-                ui.add_space(6.0);
-                self.add_form(ui);
-                ui.add_space(6.0);
-                if self.library.books.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(54.0);
-                        ui.label(RichText::new("Tu lista está vacía").size(19.0).strong());
-                        ui.label("Añade el primer libro que quieras leer.");
+                egui::ScrollArea::vertical()
+                    .id_salt(std::mem::discriminant(&self.page))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        self.content(ui);
                     });
-                } else {
-                    self.book_list(ui);
-                }
             });
+        if self.dirty {
+            if let Some(storage) = frame.storage_mut() {
+                self.save(storage);
+                storage.flush();
+            } else {
+                self.error = Some(
+                    "El almacenamiento local no está disponible. Los cambios solo durarán esta sesión.",
+                );
+            }
+            self.dirty = false;
+        }
     }
 }
 
 impl Bookshelf {
-    fn add_form(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let field = ui.add_sized(
-                [ui.available_width() - 98.0, 36.0],
-                egui::TextEdit::singleline(&mut self.title)
-                    .hint_text("Título del libro")
-                    .font(egui::FontId::proportional(16.0))
-                    .margin(8),
-            );
-            if field.changed() {
-                self.error = None;
+    fn home(&mut self) {
+        self.page = Page::Shelf;
+        self.query.clear();
+        self.error = None;
+        self.focus = true;
+    }
+
+    fn search(&mut self, ctx: &egui::Context) {
+        self.page = Page::Shelf;
+        self.error = None;
+        let query = match Query::parse(&self.query) {
+            Ok(q) => q,
+            Err(e) => {
+                self.error = Some(e);
+                return;
             }
-            let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            let button =
-                egui::Button::new(RichText::new("Añadir").size(15.0).color(Color32::WHITE))
-                    .fill(TEAL)
-                    .corner_radius(6);
-            if ui.add_sized([88.0, 36.0], button).clicked() || enter {
-                self.error = self.library.add(&self.title).err();
-                if self.error.is_none() {
-                    self.title.clear();
-                }
-                field.request_focus();
-            }
+        };
+        self.lookup(ctx, query);
+    }
+
+    fn lookup(&mut self, ctx: &egui::Context, query: Query) {
+        self.spain = matches!(&query, Query::Spain(_));
+        self.error = None;
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(catalog::search(query));
+            ctx.request_repaint();
         });
-        if let Some(message) = self.error {
-            ui.colored_label(Color32::from_rgb(164, 54, 35), message);
+        self.page = Page::Searching(rx);
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let error = match &mut self.page {
+            Page::Searching(rx) => match rx.try_recv() {
+                Ok(Ok(books)) => {
+                    self.page = Page::Results(books);
+                    return;
+                }
+                Ok(Err(message)) => message,
+                Err(TryRecvError::Disconnected) => {
+                    "La búsqueda se interrumpió. Vuelve a intentarlo."
+                }
+                Err(TryRecvError::Empty) => return,
+            },
+            Page::Scanning {
+                events, preview, ..
+            } => match events.try_recv() {
+                Ok(scanner::Event::Opening) => return,
+                Ok(scanner::Event::Preview(image)) => {
+                    if let Some(texture) = preview {
+                        texture.set(image, egui::TextureOptions::LINEAR);
+                    } else {
+                        *preview =
+                            Some(ctx.load_texture("camera", image, egui::TextureOptions::LINEAR));
+                    }
+                    return;
+                }
+                Ok(scanner::Event::Done(Ok(code))) => {
+                    self.query = code;
+                    self.search(ctx);
+                    return;
+                }
+                Ok(scanner::Event::Done(Err(message))) => message,
+                Err(TryRecvError::Disconnected) => {
+                    "No se pudo leer el código. Prueba con otra foto o con el ISBN."
+                }
+                Err(TryRecvError::Empty) => return,
+            },
+            _ => return,
+        };
+        self.error = Some(error);
+        self.page = Page::Shelf;
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let busy = matches!(self.page, Page::Scanning { .. } | Page::Searching(_));
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.horizontal(|ui| {
+                let field = ui.add_sized(
+                    [ui.available_width() - 108., 40.],
+                    egui::TextEdit::singleline(&mut self.query)
+                        .id_salt("lookup")
+                        .hint_text("Título o ISBN")
+                        .char_limit(240)
+                        .font(egui::FontId::proportional(16.))
+                        .margin(10),
+                );
+                if std::mem::take(&mut self.focus) {
+                    field.request_focus();
+                }
+                if field.changed() {
+                    self.error = None;
+                    self.page = Page::Shelf;
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if primary(ui, "Buscar", 98., 40.) || enter {
+                    self.search(ui.ctx());
+                }
+            });
+            ui.horizontal(|ui| {
+                if secondary(ui, "Escanear", Icon::Camera)
+                    .on_hover_text("Leer un código de barras con la cámara")
+                    .clicked()
+                {
+                    self.error = None;
+                    self.page = Page::Scanning {
+                        events: scanner::camera(ui.ctx().clone()),
+                        camera: true,
+                        preview: None,
+                    };
+                }
+                if secondary(ui, "Abrir foto", Icon::Photo)
+                    .on_hover_text("Leer un código de barras de una imagen")
+                    .clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Foto del código", &["jpg", "jpeg", "png", "webp"])
+                        .pick_file()
+                {
+                    self.error = None;
+                    let ctx = ui.ctx().clone();
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(scanner::Event::Done(scanner::photo(&path)));
+                        ctx.request_repaint();
+                    });
+                    self.page = Page::Scanning {
+                        events: rx,
+                        camera: false,
+                        preview: None,
+                    };
+                }
+                if secondary(ui, "Añadir a mano", Icon::Plus).clicked() {
+                    let draft = Query::parse(&self.query)
+                        .map(|q| q.draft())
+                        .unwrap_or_default();
+                    self.page = Page::Manual(draft);
+                    self.error = None;
+                }
+            });
+        });
+    }
+
+    fn add(&mut self, book: Book) {
+        match self.library.add(book) {
+            Ok(()) => {
+                self.dirty = true;
+                self.removed = None;
+                self.home();
+            }
+            Err(e) => self.error = Some(e),
         }
     }
 
-    fn book_list(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let mut remove = None;
-            for (index, book) in self.library.books.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    let title = RichText::new(&book.title).size(16.0);
-                    let title = if book.read {
-                        title.strikethrough().weak()
-                    } else {
-                        title
-                    };
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(ui.available_width() - 78.0, 30.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.checkbox(&mut book.read, title);
-                        },
+    fn content(&mut self, ui: &mut egui::Ui) {
+        if matches!(self.page, Page::Shelf) {
+            self.shelf(ui);
+            return;
+        }
+        let title = match &self.page {
+            Page::Manual(_) => "Añadir a mano",
+            Page::Results(_) if self.spain => "Resultados de ISBN España",
+            Page::Searching(_) if self.spain => "Buscando en ISBN España…",
+            Page::Results(_) => "Resultados de Open Library",
+            Page::Searching(_) => "Buscando en Open Library…",
+            Page::Scanning { camera: true, .. } => "Escanear ISBN",
+            _ => "Leyendo la foto…",
+        };
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            heading(ui, title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                cancel = ui.button("Volver a mi lista").clicked();
+            });
+        });
+        if cancel {
+            self.home();
+            return;
+        }
+        let mut selected = None;
+        let mut spain_lookup = None;
+        match &mut self.page {
+            Page::Manual(book) => {
+                for (field, label) in [
+                    (&mut book.title, "Título"),
+                    (&mut book.author, "Autoría (opcional)"),
+                    (&mut book.isbn, "ISBN (opcional)"),
+                ] {
+                    ui.label(label);
+                    ui.add(
+                        egui::TextEdit::singleline(field)
+                            .char_limit(240)
+                            .desired_width(f32::INFINITY)
+                            .margin(8),
                     );
-                    if ui.button("Quitar").clicked() {
-                        remove = Some(index);
+                }
+                if primary(ui, "Guardar libro", 130., 36.) {
+                    selected = Some(book.clone());
+                }
+            }
+            Page::Results(books) => {
+                if books.is_empty() {
+                    ui.label("Sin resultados. Puedes completar la ficha con «Añadir a mano».");
+                    if !self.spain
+                        && let Ok(Query::Isbn(code)) = Query::parse(&self.query)
+                        && primary(ui, "Buscar en ISBN España", 200., 36.)
+                    {
+                        spain_lookup = Some(Query::Spain(code));
+                    }
+                }
+                for book in books {
+                    let saved = self.library.contains(book);
+                    book_row(ui, book, |ui| {
+                        ui.add_enabled_ui(!saved, |ui| {
+                            if primary(ui, if saved { "Guardado" } else { "Guardar" }, 90., 32.) {
+                                selected = Some(book.clone());
+                            }
+                        });
+                    });
+                }
+            }
+            Page::Searching(_) => {
+                ui.spinner();
+            }
+            Page::Scanning {
+                camera, preview, ..
+            } => {
+                if *camera {
+                    ui.label(
+                        "Centra el código de barras en horizontal, con todos los números visibles.",
+                    );
+                }
+                ui.vertical_centered(|ui| {
+                    if let Some(texture) = preview {
+                        ui.add(
+                            egui::Image::new(&*texture)
+                                .max_width(ui.available_width())
+                                .corner_radius(8),
+                        );
+                    } else {
+                        ui.spinner();
                     }
                 });
-                ui.separator();
             }
-            if let Some(index) = remove {
-                self.library.books.remove(index);
-                self.error = None;
+            Page::Shelf => {}
+        }
+        if let Some(query) = spain_lookup {
+            self.lookup(ui.ctx(), query);
+        }
+        if let Some(book) = selected {
+            self.add(book);
+        }
+    }
+
+    fn shelf(&mut self, ui: &mut egui::Ui) {
+        if let Some((index, book)) = self.removed.take() {
+            let mut undo = false;
+            ui.horizontal(|ui| {
+                ui.label("Libro quitado");
+                undo = ui.button("Deshacer").clicked();
+            });
+            if undo {
+                self.library
+                    .books
+                    .insert(index.min(self.library.books.len()), book);
+                self.dirty = true;
+            } else {
+                self.removed = Some((index, book));
             }
-        });
+        }
+        if self.library.books.is_empty() {
+            empty_shelf(ui);
+            return;
+        }
+        heading(ui, "Mis libros");
+        let mut remove = None;
+        for (i, book) in self.library.books.iter_mut().enumerate() {
+            let mut read = book.read;
+            book_row(ui, book, |ui| {
+                if ui.button("Quitar").clicked() {
+                    remove = Some(i);
+                }
+                if ui.checkbox(&mut read, "Leído").changed() {
+                    self.dirty = true;
+                }
+            });
+            book.read = read;
+        }
+        if let Some(i) = remove {
+            self.removed = Some((i, self.library.books.remove(i)));
+            self.dirty = true;
+        }
     }
 }
