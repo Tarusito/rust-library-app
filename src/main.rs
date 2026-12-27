@@ -1,7 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod bne;
 mod catalog;
 mod library;
+mod local;
 mod scanner;
 mod spain;
 mod view;
@@ -30,12 +32,41 @@ fn main() -> eframe::Result {
                 .transpose()?
                 .flatten()
                 .unwrap_or_default();
+            let (index, error) = match local::Index::restore() {
+                Ok(index) => (index, None),
+                Err(message) => (local::Index::default(), Some(message)),
+            };
+            let source = if index.len() > 0 || error.is_some() {
+                Source::Local
+            } else {
+                Source::Bne
+            };
             Ok(Box::new(Bookshelf {
+                index,
+                source,
+                error,
                 library,
                 ..Default::default()
             }))
         }),
     )
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Source {
+    Local,
+    #[default]
+    Bne,
+    Open,
+}
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Local => "Mi JSON",
+            Self::Bne => "BNE",
+            Self::Open => "Open Library",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -62,6 +93,9 @@ struct Bookshelf {
     removed: Option<(usize, Book)>,
     focus: bool,
     spain: bool,
+    index: local::Index,
+    source: Source,
+    visible: usize,
 }
 
 impl eframe::App for Bookshelf {
@@ -79,7 +113,7 @@ impl eframe::App for Bookshelf {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(10., 10.);
                 ui.visuals_mut().override_text_color = Some(INK);
-                ui.visuals_mut().selection.bg_fill = TEAL;
+                ui.visuals_mut().selection.bg_fill = Color32::from_rgb(181, 224, 210);
                 header(ui, &self.library);
                 ui.add_space(6.);
                 self.toolbar(ui);
@@ -133,10 +167,24 @@ impl Bookshelf {
     fn lookup(&mut self, ctx: &egui::Context, query: Query) {
         self.spain = matches!(&query, Query::Spain(_));
         self.error = None;
+        self.visible = 25;
+        if self.source == Source::Local && !self.spain {
+            if self.index.len() == 0 {
+                self.error = Some("Elige el archivo JSON de tu catálogo.");
+                return;
+            }
+            self.page = Page::Results(self.index.find(&query));
+            return;
+        }
+        let use_bne = self.source == Source::Bne && !self.spain;
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(catalog::search(query));
+            let _ = tx.send(if use_bne {
+                bne::search(query)
+            } else {
+                catalog::search(query)
+            });
             ctx.request_repaint();
         });
         self.page = Page::Searching(rx);
@@ -185,15 +233,99 @@ impl Bookshelf {
         self.page = Page::Shelf;
     }
 
+    fn sources(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let old = self.source;
+            for source in [Source::Local, Source::Bne, Source::Open] {
+                let label = if source == Source::Local && self.index.len() > 0 {
+                    format!("Mi JSON · {}", self.index.len())
+                } else {
+                    source.name().to_owned()
+                };
+                let response = ui.selectable_value(&mut self.source, source, label);
+                if source == Source::Bne {
+                    response.on_hover_text("Biblioteca Nacional de España");
+                }
+            }
+            if self.source != old {
+                self.error = None;
+                if matches!(self.page, Page::Results(_)) {
+                    self.search(ui.ctx());
+                }
+            }
+            if self.index.len() == 0 {
+                if ui.button("Elegir JSON").clicked() {
+                    self.choose_json();
+                }
+            } else {
+                ui.menu_button("Archivo", |ui| {
+                    ui.label(
+                        self.index
+                            .path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                    );
+                    if ui.button("Elegir JSON").clicked() {
+                        ui.close();
+                        self.choose_json();
+                    }
+                    if ui.button("Recargar").clicked() {
+                        ui.close();
+                        match local::Index::restore() {
+                            Ok(index) => {
+                                self.index = index;
+                                self.source = Source::Local;
+                                self.home();
+                            }
+                            Err(message) => self.error = Some(message),
+                        }
+                    }
+                    if ui.button("Desvincular").clicked() {
+                        ui.close();
+                        match self.index.unlink() {
+                            Ok(()) => {
+                                self.source = Source::Bne;
+                                self.home();
+                            }
+                            Err(message) => self.error = Some(message),
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    fn choose_json(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Catálogo ABIES", &["json"])
+            .pick_file()
+        {
+            match local::Index::link(&path) {
+                Ok(index) => {
+                    self.index = index;
+                    self.source = Source::Local;
+                    self.home();
+                }
+                Err(message) => self.error = Some(message),
+            }
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let busy = matches!(self.page, Page::Scanning { .. } | Page::Searching(_));
         ui.add_enabled_ui(!busy, |ui| {
+            self.sources(ui);
             ui.horizontal(|ui| {
                 let field = ui.add_sized(
                     [ui.available_width() - 108., 40.],
                     egui::TextEdit::singleline(&mut self.query)
                         .id_salt("lookup")
-                        .hint_text("Título o ISBN")
+                        .hint_text(if self.source == Source::Local {
+                            "Título, autor, editorial o ISBN"
+                        } else {
+                            "Título o ISBN"
+                        })
                         .char_limit(240)
                         .font(egui::FontId::proportional(16.))
                         .margin(10),
@@ -272,6 +404,9 @@ impl Bookshelf {
         let title = match &self.page {
             Page::Manual(_) => "Añadir a mano",
             Page::Results(_) if self.spain => "Resultados de ISBN España",
+            Page::Results(_) if self.source == Source::Local => "Resultados de mi JSON",
+            Page::Results(_) if self.source == Source::Bne => "Resultados de la BNE",
+            Page::Searching(_) if self.source == Source::Bne => "Buscando en la BNE…",
             Page::Searching(_) if self.spain => "Buscando en ISBN España…",
             Page::Results(_) => "Resultados de Open Library",
             Page::Searching(_) => "Buscando en Open Library…",
@@ -312,7 +447,7 @@ impl Bookshelf {
             }
             Page::Results(books) => {
                 if books.is_empty() {
-                    ui.label("Sin resultados. Puedes completar la ficha con «Añadir a mano».");
+                    ui.label("Sin resultados. Prueba otro catálogo arriba o usa «Añadir a mano».");
                     if !self.spain
                         && let Ok(Query::Isbn(code)) = Query::parse(&self.query)
                         && primary(ui, "Buscar en ISBN España", 200., 36.)
@@ -320,7 +455,10 @@ impl Bookshelf {
                         spain_lookup = Some(Query::Spain(code));
                     }
                 }
-                for book in books {
+                if !books.is_empty() {
+                    ui.label(format!("{} resultados", books.len()));
+                }
+                for book in books.iter().take(self.visible) {
                     let saved = self.library.contains(book);
                     book_row(ui, book, |ui| {
                         ui.add_enabled_ui(!saved, |ui| {
@@ -329,6 +467,9 @@ impl Bookshelf {
                             }
                         });
                     });
+                }
+                if books.len() > self.visible && ui.button("Mostrar más").clicked() {
+                    self.visible += 25;
                 }
             }
             Page::Searching(_) => {

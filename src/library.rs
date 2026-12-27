@@ -9,6 +9,8 @@ pub struct Library {
 #[serde(default)]
 pub struct Book {
     pub title: String,
+    pub publisher: String,
+    pub local_id: Option<u64>,
     pub author: String,
     pub year: String,
     pub isbn: String,
@@ -56,7 +58,7 @@ const INVALID: &str = "ISBN incorrecto. Revisa los 10 o 13 caracteres y el dígi
 pub fn isbn13(text: &str) -> Result<String, &'static str> {
     let mut digits: String = text
         .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
+        .filter(|c| !c.is_whitespace() && !matches!(*c, '-' | '=' | '–' | '‑' | '—'))
         .collect();
     if digits.len() == 10 && digits.is_ascii() {
         let mut sum = 0;

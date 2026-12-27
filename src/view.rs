@@ -136,13 +136,16 @@ pub fn book_row(ui: &mut Ui, book: &Book, actions: impl FnOnce(&mut Ui)) {
                     ui.set_width((ui.available_width() - 150.).max(110.));
                     ui.spacing_mut().item_spacing.y = 4.;
                     ui.add(egui::Label::new(RichText::new(&book.title).size(17.).strong()).wrap());
-                    let detail = [book.author.as_str(), &book.year]
+                    let detail = [book.author.as_str(), &book.publisher, &book.year]
                         .into_iter()
                         .filter(|s| !s.is_empty())
                         .collect::<Vec<_>>()
                         .join("   ·   ");
                     if !detail.is_empty() {
                         ui.add(egui::Label::new(RichText::new(detail).color(MUTED)).wrap());
+                    }
+                    if let Some(id) = book.local_id {
+                        ui.label(RichText::new(format!("ABIES · {id}")).color(MUTED));
                     }
                     if !book.isbn.is_empty() {
                         ui.label(RichText::new(format!("ISBN {}", book.isbn)).color(MUTED));

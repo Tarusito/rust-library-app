@@ -76,7 +76,7 @@ fn parse(html: &str, isbn: &str) -> Result<Vec<Book>, &'static str> {
             author,
             year,
             isbn: isbn.to_owned(),
-            read: false,
+            ..Book::default()
         }]);
     }
     Err(UNAVAILABLE)

@@ -22,7 +22,7 @@ impl Query {
             .find_map(|prefix| upper.strip_prefix(prefix));
         let numeric = text
             .chars()
-            .all(|c| c.is_ascii_digit() || c.is_whitespace() || "-xX".contains(c));
+            .all(|c| c.is_ascii_digit() || c.is_whitespace() || "-=xX–‑—".contains(c));
         if let Some(value) = labeled {
             isbn13(value.trim_start_matches([' ', ':'])).map(Self::Isbn)
         } else if numeric && text.chars().filter(char::is_ascii_digit).count() >= 9 {
@@ -102,7 +102,7 @@ fn edition(mut records: HashMap<String, Edition>, isbn: String) -> Vec<Book> {
                 .join(", "),
             year: e.publish_date.unwrap_or_default(),
             isbn,
-            read: false,
+            ..Book::default()
         })
         .into_iter()
         .collect()
@@ -146,9 +146,9 @@ fn get_json<T: serde::de::DeserializeOwned>(
         })
 }
 
-fn client() -> ureq::Agent {
+pub fn client() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .user_agent("RustLibraryApp/0.2 (https://github.com/Tarusito/rust-library-app)")
+        .user_agent("RustLibraryApp/0.3 (https://github.com/Tarusito/rust-library-app)")
         .timeout_global(Some(Duration::from_secs(12)))
         .tls_config(
             TlsConfig::builder()
