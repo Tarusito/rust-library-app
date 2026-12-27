@@ -148,7 +148,7 @@ fn get_json<T: serde::de::DeserializeOwned>(
 
 pub fn client() -> ureq::Agent {
     ureq::Agent::config_builder()
-        .user_agent("RustLibraryApp/0.3 (https://github.com/Tarusito/rust-library-app)")
+        .user_agent("RustLibraryApp/0.4 (https://github.com/Tarusito/rust-library-app)")
         .timeout_global(Some(Duration::from_secs(12)))
         .tls_config(
             TlsConfig::builder()

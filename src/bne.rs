@@ -78,7 +78,7 @@ fn books(rows: Vec<Row>, query: &Query) -> Vec<Book> {
 }
 
 pub fn search(query: Query) -> Result<Vec<Book>, &'static str> {
-    const ERROR: &str = "La BNE no respondió correctamente. Prueba Open Library o tu JSON.";
+    const ERROR: &str = "La BNE no respondió correctamente. Prueba Open Library.";
     let (field, value) = match &query {
         Query::Title(t) => (
             "titulo",

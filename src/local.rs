@@ -1,6 +1,6 @@
 use crate::{
     catalog::Query,
-    library::{Book, isbn13},
+    library::{Book, Library, isbn13},
 };
 use serde::Deserialize;
 use std::{
@@ -41,16 +41,19 @@ struct Entry {
     id: Option<u64>,
 }
 
-struct Record {
+pub struct Record {
     title: String,
     text: String,
-    book: Book,
+    pub book: Book,
+    pub saved: Option<usize>,
+    key: String,
+    linked_saved: Option<usize>,
 }
 
 #[derive(Default)]
 pub struct Index {
     pub path: PathBuf,
-    items: Vec<Record>,
+    pub items: Vec<Record>,
 }
 
 const BAD: &str = "No se pudo leer el catálogo. Elige un JSON de ABIES con una lista de libros.";
@@ -62,6 +65,67 @@ fn config() -> Result<PathBuf, &'static str> {
 }
 
 impl Index {
+    // A JSON row remains independent even if multiple copies share an ISBN.
+    // Previously saved copies are folded into that row only while linked.
+    pub fn merge(&mut self, library: &Library) {
+        self.items.retain(|r| r.saved.is_none());
+        for r in &mut self.items {
+            r.linked_saved = None;
+            r.book.read = library.read_copies.contains(&r.key);
+        }
+        let mut added = Vec::new();
+        for (i, b) in library.books.iter().enumerate() {
+            if let Some(record) = self.items.iter_mut().find(|r| {
+                if b.local_id.is_some() {
+                    b.local_id == r.book.local_id && b.same_edition(&r.book)
+                } else {
+                    !b.isbn.is_empty() && b.isbn == r.book.isbn
+                }
+            }) {
+                record.linked_saved = Some(i);
+                if b.read {
+                    record.book.read = true;
+                }
+                continue;
+            }
+            added.push(Record {
+                title: normalize(&b.title),
+                text: normalize(&format!("{} {} {}", b.title, b.author, b.publisher)),
+                book: b.clone(),
+                saved: Some(i),
+                key: String::new(),
+                linked_saved: None,
+            });
+        }
+        added.append(&mut self.items);
+        self.items = added;
+    }
+    pub fn set_read(&mut self, library: &mut Library, i: usize, read: bool) {
+        let r = &mut self.items[i];
+        r.book.read = read;
+        if let Some(saved) = r.saved {
+            library.books[saved].read = read;
+        } else {
+            if read {
+                library.read_copies.insert(r.key.clone());
+            } else {
+                library.read_copies.remove(&r.key);
+            }
+            if let Some(saved) = r.linked_saved {
+                library.books[saved].read = read;
+            }
+        }
+    }
+    pub fn contains(&self, b: &Book) -> bool {
+        let title = normalize(&b.title);
+        self.items.iter().any(|r| {
+            if !b.isbn.is_empty() && !r.book.isbn.is_empty() {
+                b.isbn == r.book.isbn
+            } else {
+                title == r.title && b.same_edition(&r.book)
+            }
+        })
+    }
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -74,7 +138,8 @@ impl Index {
         let items: Vec<_> = entries
             .into_iter()
             .filter(|e| !e.title.trim().is_empty())
-            .map(|e| {
+            .enumerate()
+            .map(|(i, e)| {
                 let isbn = [e.primary, e.copy, e.secondary]
                     .iter()
                     .find_map(|s| isbn13(s).ok())
@@ -94,7 +159,21 @@ impl Index {
                     isbn,
                     read: false,
                 };
-                Record { title, text, book }
+                let key = format!(
+                    "{}|{:?}|{}|{}",
+                    path.display(),
+                    book.local_id.unwrap_or(i as u64),
+                    title,
+                    book.isbn
+                );
+                Record {
+                    title,
+                    text,
+                    book,
+                    saved: None,
+                    linked_saved: None,
+                    key,
+                }
             })
             .collect();
         if items.is_empty() {
@@ -128,13 +207,14 @@ impl Index {
         *self = Self::default();
         Ok(())
     }
-    pub fn find(&self, query: &Query) -> Vec<Book> {
+    pub fn find(&self, query: &Query) -> Vec<usize> {
         match query {
             Query::Isbn(code) | Query::Spain(code) => self
                 .items
                 .iter()
-                .filter(|r| r.book.isbn == *code)
-                .map(|r| r.book.clone())
+                .enumerate()
+                .filter(|(_, r)| r.book.isbn == *code)
+                .map(|(i, _)| i)
                 .collect(),
             Query::Title(text) => {
                 let q = normalize(text);
@@ -144,16 +224,17 @@ impl Index {
                 let mut hits: Vec<_> = self
                     .items
                     .iter()
-                    .filter(|r| q.split_whitespace().all(|word| r.text.contains(word)))
+                    .enumerate()
+                    .filter(|(_, r)| q.split_whitespace().all(|word| r.text.contains(word)))
                     .collect();
-                hits.sort_by_key(|r| {
+                hits.sort_by_key(|(_, r)| {
                     (
                         r.title != q,
                         !r.title.starts_with(&q),
                         !r.title.contains(&q),
                     )
                 });
-                hits.into_iter().map(|r| r.book.clone()).collect()
+                hits.into_iter().map(|(i, _)| i).collect()
             }
         }
     }
@@ -172,11 +253,15 @@ mod tests {
         assert_eq!(index.find(&Query::parse("arbol").unwrap()).len(), 2);
         assert_eq!(index.find(&Query::parse("arbol ana").unwrap()).len(), 1);
         assert_eq!(
-            index.find(&Query::parse("9788478886500").unwrap())[0].local_id,
+            index.items[index.find(&Query::parse("9788478886500").unwrap())[0]]
+                .book
+                .local_id,
             Some(1)
         );
         assert_eq!(
-            index.find(&Query::parse("9780306406157").unwrap())[0].local_id,
+            index.items[index.find(&Query::parse("9780306406157").unwrap())[0]]
+                .book
+                .local_id,
             Some(3)
         );
     }
@@ -192,7 +277,7 @@ mod tests {
                 index
                     .find(&Query::parse(&item.book.title).unwrap())
                     .iter()
-                    .any(|b| b.local_id == item.book.local_id)
+                    .any(|&i| index.items[i].book.local_id == item.book.local_id)
             );
             if !item.book.isbn.is_empty() {
                 with_code += 1;
@@ -200,7 +285,7 @@ mod tests {
                     index
                         .find(&Query::Isbn(item.book.isbn.clone()))
                         .iter()
-                        .any(|b| b.local_id == item.book.local_id)
+                        .any(|&i| index.items[i].book.local_id == item.book.local_id)
                 );
             }
         }

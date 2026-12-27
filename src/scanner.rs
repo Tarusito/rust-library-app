@@ -1,6 +1,7 @@
 use crate::library::isbn13;
 use eframe::egui;
 use image::{GrayImage, ImageReader};
+#[cfg(windows)]
 use nokhwa::{
     Camera,
     pixel_format::RgbFormat,
@@ -52,6 +53,13 @@ pub enum Event {
     Done(Result<String, &'static str>),
 }
 
+#[cfg(target_os = "macos")]
+#[path = "mac_camera.rs"]
+mod mac_camera;
+#[cfg(target_os = "macos")]
+pub use mac_camera::camera;
+
+#[cfg(windows)]
 pub fn camera(ctx: egui::Context) -> Receiver<Event> {
     let (tx, rx) = mpsc::sync_channel(1);
     let (permission, granted) = mpsc::channel();
@@ -72,6 +80,7 @@ pub fn camera(ctx: egui::Context) -> Receiver<Event> {
     rx
 }
 
+#[cfg(windows)]
 fn capture(tx: &SyncSender<Event>, ctx: &egui::Context) -> Result<String, &'static str> {
     let mut camera = [
         RequestedFormatType::HighestResolution(Resolution::new(1280, 720)),
@@ -98,11 +107,15 @@ fn capture(tx: &SyncSender<Event>, ctx: &egui::Context) -> Result<String, &'stat
         let preview = image::imageops::thumbnail(&rgb, 480, 270);
         let size = [preview.width() as usize, preview.height() as usize];
         let image = egui::ColorImage::from_rgb(size, preview.as_raw());
-        if tx.send(Event::Preview(image)).is_err() {
+        if matches!(
+            tx.try_send(Event::Preview(image)),
+            Err(mpsc::TrySendError::Disconnected(_))
+        ) {
             return Err(NO_CAMERA);
         }
         ctx.request_repaint();
-        if let Ok(code) = decode(&image::imageops::grayscale(&rgb)) {
+        let gray = image::imageops::grayscale(&rgb);
+        if let Ok(code) = decode(&gray).or_else(|_| decode(&image::imageops::rotate90(&gray))) {
             return Ok(code);
         }
         thread::sleep(Duration::from_millis(55));

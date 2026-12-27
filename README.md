@@ -4,23 +4,23 @@
 
 Biblioteca personal para Windows y macOS escrita en Rust con egui. Los libros y su estado de lectura se guardan en el equipo, sin crear una cuenta.
 
-## Elegir catálogo
+## Mis libros
 
-- **Mi JSON** abre un catálogo local de ABIES. Pulsa **Elegir JSON** y selecciona una lista de registros con el campo `Titulo`. Puedes buscar por título, autor, editorial o ISBN, incluso sin tildes. El menú **Archivo** permite recargar, cambiar o desvincular el JSON.
-- **BNE** consulta la [API de monografías modernas de la Biblioteca Nacional de España](https://apidatosabiertos.bne.es/api/). Busca títulos y consulta las distintas representaciones del ISBN, incluidas las antiguas de diez dígitos. La búsqueda de títulos muestra hasta 150 resultados.
-- **Open Library** permite contrastar una obra con otro catálogo. Si el ISBN no aparece, también puedes pulsar **Buscar en ISBN España** para consultar el Ministerio de Cultura.
+Es la vista inicial. Incluye los libros que has guardado en la app y todos los ejemplares del JSON de ABIES vinculado. Para vincularlo, pulsa **Elegir JSON** y selecciona una lista de registros con el campo `Titulo`. El menú **JSON** permite recargar, cambiar o desvincular el archivo. Filtra por título, autor, editorial o ISBN, incluso sin tildes. Si el filtro no devuelve nada, puedes pasar la consulta a **Buscar libro nuevo**.
 
-El archivo original se abre en modo de lectura. Solo se conserva su ruta local y los libros que elijas guardar. Si hay un JSON vinculado, la app arranca con ese catálogo. Al cambiar de catálogo desde los resultados se repite la búsqueda en la nueva fuente. El escáner usa el catálogo seleccionado.
+Cada ejemplar del JSON ya cuenta como guardado. La app conserva el archivo en modo de lectura, guarda el estado **Leído** por ejemplar en este equipo y mantiene los libros añadidos desde la app al desvincularlo. Si cambias la ruta del JSON, los estados de lectura de ese archivo pueden dejar de aparecer.
 
-## Añadir un libro
+## Buscar libro nuevo
+
+En esta pestaña puedes consultar la [Biblioteca Nacional de España](https://apidatosabiertos.bne.es/api/) o **Open Library**. El escáner y las fotos buscan en el catálogo en línea seleccionado. Si el ISBN ya está en la biblioteca, aparece un aviso con acceso al ejemplar. Cambiar de catálogo en los resultados repite la búsqueda.
 
 - **Título**. Escribe el nombre, pulsa **Buscar** o Enter y selecciona **Guardar** en la ficha correcta. Una búsqueda por título identifica una obra. Para registrar una edición concreta, usa el ISBN.
 - **ISBN**. Introduce 10 o 13 caracteres, con o sin espacios y guiones. Los lectores USB que funcionan como teclado pueden escribir el código directamente en el buscador.
-- **Escanear**. Permite el uso de la cámara y centra el código EAN-13 completo en horizontal. Al reconocerlo, la aplicación busca la edición. Pulsa Esc o **Volver a mi lista** para cancelar.
+- **Escanear**. Permite el uso de la cámara y centra el código EAN-13 completo en horizontal. Al reconocerlo, la aplicación busca la edición. Pulsa Esc o **Cancelar** para cancelar.
 - **Abrir foto**. Elige un JPG, PNG o WebP de hasta 32 megapíxeles con el código enfocado.
 - **Añadir a mano**. Rellena el título y, si los tienes, el autor y el ISBN. También funciona sin internet. Si acabas de buscar un ISBN válido, aparecerá ya escrito en la ficha.
 
-La casilla **Leído** actualiza el progreso. **Quitar** retira el libro y **Deshacer** permite recuperar la última eliminación. Los cambios se guardan automáticamente. Se conservan las listas creadas con la versión 0.1.
+La casilla **Leído** actualiza el progreso. **Quitar** retira un libro añadido desde la app y **Deshacer** permite recuperar la última eliminación. Los cambios se guardan automáticamente. Se conservan las listas creadas con la versión 0.1.
 
 ## Catálogos y privacidad
 
@@ -49,4 +49,4 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-GitHub Actions ejecuta estas comprobaciones en Windows y macOS con cada push y cada pull request. Para probar también los catálogos con conexión a internet, ejecuta `cargo test --locked live_ -- --ignored`. Para verificar todos los registros del archivo vinculado, usa `cargo test --release --locked verify_linked_catalog -- --ignored --nocapture`. Para probar la cámara física, escanea un ISBN impreso, comprueba los datos, guarda el libro y vuelve a abrir la aplicación.
+GitHub Actions ejecuta estas comprobaciones en Windows y macOS con cada push y cada pull request. Para probar también los catálogos con conexión a internet, ejecuta `cargo test --locked live_ -- --ignored`. Para verificar todos los registros del archivo vinculado, usa `cargo test --release --locked verify_linked_catalog -- --ignored --nocapture`. En Mac, `cargo test --release --locked physical_preview -- --ignored` enciende la cámara para comprobar cinco fotogramas sin guardar imágenes. Para probar el flujo completo, escanea un ISBN impreso, comprueba los datos, guarda el libro y vuelve a abrir la aplicación.

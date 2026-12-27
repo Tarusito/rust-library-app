@@ -1,4 +1,4 @@
-use crate::library::{Book, Library};
+use crate::library::Book;
 use eframe::egui::{self, Color32 as Color, Rect, RichText, Stroke, Ui, vec2};
 
 pub const TEAL: Color = Color::from_rgb(15, 102, 90);
@@ -10,7 +10,7 @@ const MINT: Color = Color::from_rgb(226, 240, 230);
 const RED: Color = Color::from_rgb(196, 88, 61);
 const GOLD: Color = Color::from_rgb(233, 175, 75);
 
-pub fn header(ui: &mut Ui, library: &Library) {
+pub fn header(ui: &mut Ui, total: usize, read: usize) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(38., 38.), egui::Sense::hover());
         let p = ui.painter();
@@ -24,8 +24,6 @@ pub fn header(ui: &mut Ui, library: &Library) {
         }
         ui.label(RichText::new("Mi biblioteca").size(26.).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let total = library.books.len();
-            let read = library.read_count();
             let count = if total == 1 {
                 "1 libro".into()
             } else {
@@ -34,7 +32,7 @@ pub fn header(ui: &mut Ui, library: &Library) {
             let caption = if total == 0 {
                 count
             } else {
-                format!("{count}   ·   {read} de {total} leídos")
+                format!("{count}   ·   {read} leídos")
             };
             egui::Frame::new()
                 .fill(MINT)
@@ -156,7 +154,7 @@ pub fn book_row(ui: &mut Ui, book: &Book, actions: impl FnOnce(&mut Ui)) {
         });
 }
 
-pub fn empty_shelf(ui: &mut Ui) {
+pub fn illustration(ui: &mut Ui, title: &str, subtitle: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(16.);
         let (r, _) = ui.allocate_exact_size(vec2(160., 90.), egui::Sense::hover());
@@ -192,11 +190,7 @@ pub fn empty_shelf(ui: &mut Ui) {
             Stroke::new(3., INK),
         );
         ui.add_space(8.);
-        heading(ui, "Tu primer libro");
-        ui.label(
-            RichText::new("Busca por título o ISBN, o escanea el código de barras.")
-                .color(MUTED)
-                .size(14.),
-        );
+        heading(ui, title);
+        ui.label(RichText::new(subtitle).color(MUTED).size(14.));
     });
 }

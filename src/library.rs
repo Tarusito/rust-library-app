@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Default, Deserialize, Serialize)]
 pub struct Library {
     pub books: Vec<Book>,
+    #[serde(default)]
+    pub read_copies: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default, Clone, Debug, Deserialize, Serialize)]
@@ -17,30 +19,37 @@ pub struct Book {
     pub read: bool,
 }
 
-impl Library {
-    pub fn contains(&self, candidate: &Book) -> bool {
-        self.books.iter().any(|book| {
-            if !candidate.isbn.is_empty() && !book.isbn.is_empty() {
-                return candidate.isbn == book.isbn;
-            }
-            book.title.to_lowercase() == candidate.title.trim().to_lowercase()
-                && (book.author.is_empty()
-                    || candidate.author.is_empty()
-                    || book.author.to_lowercase() == candidate.author.trim().to_lowercase())
-        })
+impl Book {
+    pub fn same_edition(&self, other: &Self) -> bool {
+        if !self.isbn.is_empty() && !other.isbn.is_empty() {
+            return self.isbn == other.isbn;
+        }
+        crate::local::normalize(&self.title) == crate::local::normalize(&other.title)
+            && (self.author.is_empty()
+                || other.author.is_empty()
+                || crate::local::normalize(&self.author) == crate::local::normalize(&other.author))
     }
-
-    pub fn add(&mut self, mut book: Book) -> Result<(), &'static str> {
-        book.title = book.title.trim().into();
-        book.author = book.author.trim().into();
-        if book.title.is_empty() {
+    pub fn prepare(&mut self) -> Result<(), &'static str> {
+        self.title = self.title.trim().into();
+        self.author = self.author.trim().into();
+        if self.title.is_empty() {
             return Err("Escribe un título.");
         }
-        if !book.isbn.trim().is_empty() {
-            book.isbn = isbn13(&book.isbn)?;
+        if self.isbn.trim().is_empty() {
+            self.isbn.clear();
         } else {
-            book.isbn.clear();
+            self.isbn = isbn13(&self.isbn)?;
         }
+        Ok(())
+    }
+}
+
+impl Library {
+    pub fn contains(&self, candidate: &Book) -> bool {
+        self.books.iter().any(|b| b.same_edition(candidate))
+    }
+    pub fn add(&mut self, mut book: Book) -> Result<(), &'static str> {
+        book.prepare()?;
         if self.contains(&book) {
             return Err("Este libro ya está en tu biblioteca.");
         }
@@ -48,6 +57,7 @@ impl Library {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn read_count(&self) -> usize {
         self.books.iter().filter(|book| book.read).count()
     }
