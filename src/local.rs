@@ -50,6 +50,17 @@ pub struct Record {
     linked_saved: Option<usize>,
 }
 
+fn searchable(b: &Book) -> String {
+    normalize(&format!(
+        "{} {} {} {} {}",
+        b.title,
+        b.author,
+        b.publisher,
+        b.year,
+        b.extra_search()
+    ))
+}
+
 #[derive(Default)]
 pub struct Index {
     pub path: PathBuf,
@@ -72,6 +83,10 @@ impl Index {
         for r in &mut self.items {
             r.linked_saved = None;
             r.book.read = library.read_copies.contains(&r.key);
+            if let Some(extra) = library.enriched.get(&r.key) {
+                r.book.absorb(extra);
+                r.text = searchable(&r.book);
+            }
         }
         let mut added = Vec::new();
         for (i, b) in library.books.iter().enumerate() {
@@ -90,14 +105,7 @@ impl Index {
             }
             added.push(Record {
                 title: normalize(&b.title),
-                text: normalize(&format!(
-                    "{} {} {} {} {}",
-                    b.title,
-                    b.author,
-                    b.publisher,
-                    b.year,
-                    b.extra_search()
-                )),
+                text: searchable(b),
                 book: b.clone(),
                 saved: Some(i),
                 key: String::new(),
@@ -122,6 +130,22 @@ impl Index {
                 library.books[saved].read = read;
             }
         }
+    }
+    /// Keeps catalogue data next to a saved book, without touching the ABIES original.
+    pub fn enrich(&mut self, library: &mut Library, i: usize, found: &Book) {
+        let r = &mut self.items[i];
+        if let Some(saved) = r.saved {
+            library.books[saved].absorb(found);
+        } else {
+            let extra = found.additions(&r.book);
+            library
+                .enriched
+                .entry(r.key.clone())
+                .or_default()
+                .absorb(&extra);
+        }
+        r.book.absorb(found);
+        r.text = searchable(&r.book);
     }
     pub fn contains(&self, b: &Book) -> bool {
         let title = normalize(&b.title);
@@ -189,14 +213,7 @@ impl Index {
                     }
                 }
                 book.original = Some(std::sync::Arc::new(value));
-                let text = normalize(&format!(
-                    "{} {} {} {} {}",
-                    title,
-                    book.author,
-                    book.publisher,
-                    book.year,
-                    book.extra_search()
-                ));
+                let text = searchable(&book);
                 let key = format!(
                     "{}|{:?}|{}|{}",
                     path.display(),

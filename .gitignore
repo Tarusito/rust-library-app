@@ -18,3 +18,4 @@ rules.live.json
 *.ron
 copias/
 mobile/library.local.json
+.hallmark/

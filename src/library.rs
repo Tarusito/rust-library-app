@@ -5,6 +5,9 @@ pub struct Library {
     pub books: Vec<Book>,
     #[serde(default)]
     pub read_copies: std::collections::BTreeSet<String>,
+    // Catalogue data added to ABIES copies. The imported record is never modified.
+    #[serde(default)]
+    pub enriched: std::collections::BTreeMap<String, Book>,
 }
 
 #[derive(Default, Clone, Debug, Deserialize, Serialize)]
@@ -33,6 +36,54 @@ impl Book {
         }
     }
 
+    /// Same as `field`, but an existing value wins.
+    pub fn fill(&mut self, label: &str, value: &str) {
+        if self.fields.get(label).is_none_or(|v| v.trim().is_empty()) {
+            self.field(label, value);
+        }
+    }
+
+    /// Adds what is missing here and present in `other`. Nothing is overwritten.
+    pub fn absorb(&mut self, other: &Self) {
+        for (to, from) in [
+            (&mut self.author, &other.author),
+            (&mut self.publisher, &other.publisher),
+            (&mut self.year, &other.year),
+        ] {
+            if to.trim().is_empty() {
+                to.clone_from(from);
+            }
+        }
+        self.cover_id = self.cover_id.or(other.cover_id);
+        for (label, value) in &other.fields {
+            self.fill(label, value);
+        }
+    }
+
+    /// The part of `self` that `base` does not have.
+    pub fn additions(&self, base: &Self) -> Self {
+        let new = |a: &str, b: &str| {
+            if b.trim().is_empty() {
+                a.to_owned()
+            } else {
+                String::new()
+            }
+        };
+        Self {
+            author: new(&self.author, &base.author),
+            publisher: new(&self.publisher, &base.publisher),
+            year: new(&self.year, &base.year),
+            cover_id: self.cover_id.filter(|_| base.cover_id.is_none()),
+            fields: self
+                .fields
+                .iter()
+                .filter(|(k, _)| base.fields.get(*k).is_none_or(|v| v.trim().is_empty()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn extra_search(&self) -> String {
         self.fields
             .iter()
@@ -51,6 +102,9 @@ impl Book {
                         | "CDUs"
                         | "Ubicación"
                         | "Autores"
+                        | "Título original"
+                        | "Serie"
+                        | "Colaboradores"
                 )
             })
             .map(|(_, v)| v.as_str())
@@ -181,6 +235,26 @@ mod tests {
         assert!(library.add(book("B", "9780306406157")).is_err());
         library.add(book("A", "080442957X")).unwrap();
         assert_eq!(library.books.len(), 2);
+    }
+
+    #[test]
+    fn added_data_never_replaces_what_was_there() {
+        let mut mine = book("A", "0306406152");
+        mine.publisher = "Mía".into();
+        mine.field("Lengua", "español");
+        let mut found = mine.clone();
+        found.publisher = "Otra".into();
+        found.author = "Ana".into();
+        found.cover_id = Some(4);
+        found.field("Lengua", "inglés");
+        found.field("Sinopsis", "Un resumen");
+        let base = mine.clone();
+        mine.absorb(&found);
+        assert_eq!((&*mine.publisher, &*mine.author), ("Mía", "Ana"));
+        assert_eq!(mine.fields["Lengua"], "español");
+        let extra = mine.additions(&base);
+        assert_eq!(extra.fields.len(), 1);
+        assert!(extra.publisher.is_empty() && extra.cover_id == Some(4));
     }
 
     #[test]

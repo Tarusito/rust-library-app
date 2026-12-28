@@ -336,7 +336,7 @@ impl Cloud {
                     self.config = Some(cfg);
                     self.active = true;
                     self.draft = None;
-                    self.status = format!("Sincronizado · {} ejemplares", checkpoint.hashes.len());
+                    self.status = format!("Sincronizado: {} ejemplares", checkpoint.hashes.len());
                     if revision != db.revision {
                         self.changed();
                     }
@@ -390,7 +390,7 @@ impl Cloud {
                 if self.draft.is_none(){self.status="Configuración inválida.".into();}
             }
             if let Some(config)=self.draft.clone().or_else(||self.config.clone()){
-                ui.label(format!("Destino · {}",config.database_url));
+                ui.label(format!("Destino: {}",config.database_url));
                 ui.add(egui::TextEdit::singleline(&mut self.email).hint_text("Correo de escritorio"));
                 ui.add(egui::TextEdit::singleline(&mut self.password).password(true).hint_text("Contraseña"));
                 if ui.add_enabled(!self.email.is_empty()&&!self.password.is_empty(),egui::Button::new("Conectar y sincronizar")).clicked(){

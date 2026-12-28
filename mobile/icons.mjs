@@ -9,10 +9,10 @@ for (const n of [180, 192, 512]) {
       Math.hypot(Math.max(0, Math.abs(x) - 3.5), Math.max(0, Math.abs(y) - 21)) <= 2
     const [r, g, b] =
       book(x - 29, y - 50) || book(x - 46, y - 50)
-        ? [255, 250, 226]
+        ? [254, 253, 252]
         : book((x - 67) * 0.96 - (y - 50) * 0.28, (x - 67) * 0.28 + (y - 50) * 0.96)
-          ? [255, 191, 98]
-          : [16, 93, 82]
+          ? [134, 222, 214]
+          : [13, 13, 13]
     png.data.set([r, g, b, 255], i * 4)
   }
   writeFileSync('public/icon-' + n + '.png', PNG.sync.write(png))

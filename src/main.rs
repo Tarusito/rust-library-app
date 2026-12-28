@@ -2,6 +2,7 @@
 
 mod bne;
 mod catalog;
+mod covers;
 mod details;
 mod library;
 mod local;
@@ -26,15 +27,15 @@ fn choose_file() -> Option<std::path::PathBuf> {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([740.0, 620.0])
-            .with_min_inner_size([520.0, 430.0]),
+            .with_inner_size([1060.0, 740.0])
+            .with_min_inner_size([800.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(
         "Mi biblioteca",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Light);
+            view::install(&cc.egui_ctx);
             let dir = eframe::storage_dir("Mi biblioteca")
                 .ok_or("No se pudo acceder al directorio de datos")?;
             let mut db = store::Store::open(dir).map_err(|e| e.to_string())?;
@@ -67,6 +68,8 @@ fn main() -> eframe::Result {
                     Some("No se pudo crear la copia JSON. Comprueba el espacio disponible.");
             }
             app.cloud.init(&db);
+            let auto = db.sync_value("covers").ok().flatten().as_deref() == Some("1");
+            app.covers.init(db.dir.join("portadas"), auto);
             app.db = Some(db);
             Ok(Box::new(app))
         }),
@@ -104,6 +107,7 @@ struct Bookshelf {
     spain: bool,
     index: local::Index,
     details: Option<details::Details>,
+    covers: covers::Covers,
     visible: usize,
     new_book: bool,
     filter: String,
@@ -126,40 +130,51 @@ impl eframe::App for Bookshelf {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.details.take().is_none() {
             self.home();
         }
+        self.covers.poll(ui.ctx());
+        // The shelf stops growing at 1240 points. Margins are stored in one byte.
+        let gutter = ((ui.available_width() - 1240.) / 2.).clamp(32., 127.) as i8;
+        egui::Panel::top("bar")
+            .exact_size(BAR_HEIGHT)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(egui::Margin::symmetric(gutter, 0)),
+            )
+            .show(ui, |ui| self.bar(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(PAPER).inner_margin(24))
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(egui::Margin::symmetric(gutter, 24)),
+            )
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(10., 10.);
-                ui.visuals_mut().override_text_color = Some(INK);
-                ui.visuals_mut().selection.bg_fill = Color32::from_rgb(181, 224, 210);
-                header(ui, self.index.len(), self.read);
-                ui.add_space(6.);
                 if self.blocked {
                     ui.label("La escritura en SQLite ha fallado. Cierra y vuelve a abrir la aplicación para recuperar la última versión guardada.");
                     return;
                 }
-                self.toolbar(ui);
-                ui.add_space(5.);
-                ui.separator();
-                if let Some(message) = self.error {
-                    ui.colored_label(Color32::from_rgb(156, 55, 34), message);
+                if self.details.is_some() {
+                    self.show_details(ui);
+                    return;
                 }
+                self.toolbar(ui);
+                if let Some(message) = self.error {
+                    ui.colored_label(ALERT, message);
+                }
+                ui.add_space(8.);
                 egui::ScrollArea::vertical()
                     .id_salt((
                         self.new_book,
                         std::mem::discriminant(&self.page),
                         self.matches.len(),
                     ))
+                    .auto_shrink(false)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         self.content(ui);
                     });
             });
-        if let Some(d) = &mut self.details
-            && !d.show(ui.ctx())
-        {
-            self.details = None;
-        }
         if self.dirty {
             self.commit(false);
             ui.ctx().request_repaint();
@@ -321,104 +336,154 @@ impl Bookshelf {
         self.page = Page::Shelf;
     }
 
-    fn local_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let count = self.matches.len();
-            ui.label(if self.filter.is_empty() {
-                "Libros guardados".into()
-            } else {
-                format!("{count} resultados")
-            });
-            ui.menu_button("Datos y copias", |ui| {
-                if ui.button("Importar catálogo ABIES").clicked() {
-                    ui.close();
-                    if let Some(path) = choose_file() {
-                        match local::Index::open(&path) {
-                            Ok(index) => self.restore = Some((index, self.library.clone())),
-                            Err(e) => self.error = Some(e),
-                        }
+    fn bar(&mut self, ui: &mut egui::Ui) {
+        let r = ui.max_rect();
+        ui.painter()
+            .hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1., INK));
+        ui.horizontal_centered(|ui| {
+            ui.label(head("Mi biblioteca", 20.));
+            ui.add_space(24.);
+            ui.spacing_mut().item_spacing.x = 20.;
+            for (new, label) in [(false, "Mis libros"), (true, "Buscar libro nuevo")] {
+                if tab(ui, label, self.new_book == new)
+                    && (self.new_book != new || self.details.is_some())
+                {
+                    self.details = None;
+                    if self.new_book != new {
+                        self.switch(new);
                     }
                 }
-                if ui.button("Exportar copia JSON").clicked() {
-                    ui.close();
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("mi-biblioteca.json")
-                        .add_filter("JSON", &["json"])
-                        .save_file()
-                    {
-                        if path.extension().is_none_or(|e| e != "json") || path == self.index.path {
-                            self.error = Some("Elige otro archivo con extensión .json.");
-                        } else if let Some(db) = &self.db {
-                            if db.export(&self.index, &self.library, &path).is_ok() {
-                                self.notice = "Copia exportada".into();
-                            } else {
-                                self.error = Some("No se pudo exportar la copia.");
-                            }
-                        }
-                    }
-                }
-                if ui.button("Restaurar copia JSON").clicked() {
-                    ui.close();
-                    if let Some(path) = choose_file() {
-                        match store::Backup::read(&path).and_then(|b| b.unpack()) {
-                            Ok(data) => self.restore = Some(data),
-                            Err(_) => self.error = Some("No es una copia válida de Mi biblioteca."),
-                        }
-                    }
-                }
-                if let Some(db) = &self.db {
-                    ui.separator();
-                    ui.label("SQLite y copias diarias");
-                    ui.label(db.dir.display().to_string());
-                    if ui.button("Abrir carpeta de copias").clicked() {
-                        ui.close();
-                        #[cfg(target_os = "macos")]
-                        let cmd = "open";
-                        #[cfg(windows)]
-                        let cmd = "explorer";
-                        let _ = std::process::Command::new(cmd)
-                            .arg(db.dir.join("copias"))
-                            .spawn();
-                    }
-                }
-            });
-            if ui.button("Sincronizar móvil").clicked() {
-                self.cloud.open = true;
             }
-            if !self.notice.is_empty() {
-                ui.label(&self.notice);
+            ui.spacing_mut().item_spacing.x = 10.;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.blocked {
+                    return;
+                }
+                if ui.button("Sincronizar móvil").clicked() {
+                    self.cloud.open = true;
+                }
+                self.data_menu(ui);
+            });
+        });
+    }
+
+    fn data_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Datos y copias", |ui| {
+            if ui.button("Importar catálogo ABIES").clicked() {
+                ui.close();
+                if let Some(path) = choose_file() {
+                    match local::Index::open(&path) {
+                        Ok(index) => self.restore = Some((index, self.library.clone())),
+                        Err(e) => self.error = Some(e),
+                    }
+                }
             }
-            if !self.cloud.status.is_empty() {
-                ui.label(&self.cloud.status);
+            if ui.button("Exportar copia JSON").clicked() {
+                ui.close();
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("mi-biblioteca.json")
+                    .add_filter("JSON", &["json"])
+                    .save_file()
+                {
+                    if path.extension().is_none_or(|e| e != "json") || path == self.index.path {
+                        self.error = Some("Elige otro archivo con extensión .json.");
+                    } else if let Some(db) = &self.db {
+                        if db.export(&self.index, &self.library, &path).is_ok() {
+                            self.notice = "Copia exportada".into();
+                        } else {
+                            self.error = Some("No se pudo exportar la copia.");
+                        }
+                    }
+                }
+            }
+            if ui.button("Restaurar copia JSON").clicked() {
+                ui.close();
+                if let Some(path) = choose_file() {
+                    match store::Backup::read(&path).and_then(|b| b.unpack()) {
+                        Ok(data) => self.restore = Some(data),
+                        Err(_) => self.error = Some("No es una copia válida de Mi biblioteca."),
+                    }
+                }
+            }
+            if let Some(db) = &self.db {
+                ui.separator();
+                ui.label("SQLite y copias diarias");
+                ui.label(db.dir.display().to_string());
+                if ui.button("Abrir carpeta de copias").clicked() {
+                    ui.close();
+                    #[cfg(target_os = "macos")]
+                    let cmd = "open";
+                    #[cfg(windows)]
+                    let cmd = "explorer";
+                    let _ = std::process::Command::new(cmd)
+                        .arg(db.dir.join("copias"))
+                        .spawn();
+                }
             }
         });
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for (new, label) in [(false, "Mis libros"), (true, "Buscar libro nuevo")] {
-                let active = self.new_book == new;
-                let btn = egui::Button::new(
-                    egui::RichText::new(label)
-                        .size(15.)
-                        .strong()
-                        .color(if active { Color32::WHITE } else { TEAL }),
-                )
-                .fill(if active { TEAL } else { Color32::WHITE })
-                .corner_radius(8);
-                if ui
-                    .add_sized([if new { 184. } else { 124. }, 36.], btn)
-                    .clicked()
-                    && !active
-                {
-                    self.switch(new);
+    fn show_details(&mut self, ui: &mut egui::Ui) {
+        use details::{Action, Origin};
+        let Some(d) = &mut self.details else {
+            return;
+        };
+        let origin = d.origin;
+        match (d.show(ui, &mut self.covers), origin) {
+            (Action::None, _) => {}
+            (Action::Close, _) => self.details = None,
+            (Action::Read(read), Origin::Shelf(i)) => self.set_read(i, read),
+            (Action::Remove, Origin::Shelf(i)) => {
+                self.details = None;
+                if let Some(saved) = self.index.items[i].saved {
+                    self.removed = Some((saved, self.library.books.remove(saved)));
+                    self.dirty = true;
+                    self.refresh();
                 }
             }
-        });
+            (Action::Enriched(book), Origin::Shelf(i)) => {
+                self.index.enrich(&mut self.library, i, &book);
+                self.dirty = true;
+            }
+            (Action::Enriched(book), Origin::Result(i)) => {
+                if let Page::Results(books) = &mut self.page
+                    && let Some(result) = books.get_mut(i)
+                {
+                    result.absorb(&book);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn set_read(&mut self, i: usize, read: bool) {
+        if read == self.index.items[i].book.read {
+            return;
+        }
+        if read {
+            self.read += 1;
+        } else {
+            self.read -= 1;
+        }
+        self.index.set_read(&mut self.library, i, read);
+        self.dirty = true;
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        for text in [&self.notice, &self.cloud.status] {
+            if !text.is_empty() {
+                ui.label(note(text));
+            }
+        }
+        if self.new_book {
+            ui.label(head("Buscar libro nuevo", 32.));
+        } else {
+            shelf_head(ui, self.index.len(), self.read);
+        }
         if !self.new_book {
             ui.horizontal(|ui| {
                 let field = ui.add_sized(
-                    [ui.available_width() - 88., 40.],
+                    [ui.available_width() - 104., 42.],
                     egui::TextEdit::singleline(&mut self.filter)
                         .id_salt("my-books")
                         .hint_text("Filtrar por título, autor, editorial o ISBN")
@@ -432,7 +497,7 @@ impl Bookshelf {
                 let clear = ui
                     .add_enabled(
                         !self.filter.is_empty(),
-                        egui::Button::new("Limpiar").min_size(vec2(76., 36.)),
+                        egui::Button::new("Limpiar").min_size(vec2(92., 42.)),
                     )
                     .clicked();
                 if clear {
@@ -442,7 +507,23 @@ impl Bookshelf {
                     self.filter_shelf();
                 }
             });
-            self.local_bar(ui);
+            ui.horizontal_wrapped(|ui| {
+                if !self.filter.is_empty() {
+                    let n = self.matches.len();
+                    let noun = if n == 1 { "resultado" } else { "resultados" };
+                    ui.label(strong(format!("{n} {noun}"), 15.));
+                }
+                if ui.checkbox(&mut self.covers.auto, "Mostrar portadas de Open Library")
+                    .on_hover_text("Envía a Open Library el ISBN de los libros que aparecen en pantalla y guarda las portadas en este equipo")
+                    .changed()
+                    && let Some(db) = &self.db
+                    && db
+                        .put_sync("covers", if self.covers.auto { "1" } else { "0" })
+                        .is_err()
+                {
+                    self.error = Some("No se pudo guardar la preferencia de portadas.");
+                }
+            });
             return;
         }
         if matches!(self.page, Page::Scanning { .. } | Page::Manual(_)) {
@@ -457,7 +538,7 @@ impl Bookshelf {
             });
             ui.horizontal(|ui| {
                 let field = ui.add_sized(
-                    [ui.available_width() - 108., 40.],
+                    [ui.available_width() - 122., 42.],
                     egui::TextEdit::singleline(&mut self.query)
                         .id_salt("lookup")
                         .hint_text("Título o ISBN de un libro nuevo")
@@ -473,7 +554,7 @@ impl Bookshelf {
                     self.page = Page::Shelf;
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if primary(ui, "Buscar", 98., 40.) || enter {
+                if primary(ui, "Buscar", 110., 42.) || enter {
                     self.search(ui.ctx());
                 }
             });
@@ -552,7 +633,10 @@ impl Bookshelf {
             && let Some(&i) = self.index.find(&q).first()
         {
             let title = &self.index.items[i].book.title;
-            ui.colored_label(TEAL, format!("Este ISBN ya está en Mis libros · {title}"));
+            ui.label(strong(
+                format!("Este ISBN ya está en Mis libros: {title}"),
+                15.,
+            ));
             if ui.button("Ver en Mis libros").clicked() {
                 self.filter = self.query.clone();
                 self.switch(false);
@@ -561,7 +645,7 @@ impl Bookshelf {
         }
         if matches!(self.page, Page::Shelf) {
             if self.new_book {
-                illustration(
+                empty(
                     ui,
                     "Busca un libro para añadirlo",
                     "Escribe un título o un ISBN, escanea el código o abre una foto.",
@@ -582,6 +666,7 @@ impl Bookshelf {
             _ => "Leyendo la foto…",
         };
         let mut cancel = false;
+        ui.add_space(8.);
         ui.horizontal(|ui| {
             heading(ui, title);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -597,95 +682,129 @@ impl Bookshelf {
         let mut spain_lookup = None;
         match &mut self.page {
             Page::Manual(book) => {
-                for (field, label) in [
-                    (&mut book.title, "Título"),
-                    (&mut book.author, "Autoría (opcional)"),
-                    (&mut book.isbn, "ISBN (opcional)"),
-                    (&mut book.publisher, "Editorial"),
-                    (&mut book.year, "Año"),
-                ] {
-                    ui.label(label);
-                    ui.add(
-                        egui::TextEdit::singleline(field)
-                            .char_limit(240)
-                            .desired_width(f32::INFINITY)
-                            .margin(8),
-                    );
-                }
-                ui.collapsing("Más datos del libro y del ejemplar", |ui| {
-                    for key in [
-                        "Subtitulo",
-                        "Colección",
-                        "NúmeroColección",
-                        "Edición",
-                        "LugarEdición",
-                        "País",
-                        "Lengua",
-                        "DepósitoLegal",
-                        "Extensión",
-                        "Dimensiones",
-                        "TipoFondo",
-                        "TipoEjemplar",
-                        "Signatura",
-                        "NumeroRegistro",
-                        "CódigoEjemplar",
-                        "Ubicación",
-                        "Procedencia",
-                        "Notas",
-                        "NotasEjemplar",
-                        "RestoPortada",
-                        "Autores",
-                        "CaracterísticasFísicas",
-                        "CodigoPaís",
-                        "CodigoLengua",
-                        "ISBN2",
-                        "ISBNEjemplar",
-                        "Descriptores",
-                        "CDUs",
-                        "Aplicaciones",
-                        "Fecha",
-                        "CódigoExterno",
-                        "CódigoLocal",
-                        "Lote",
-                        "Importe",
-                        "Moneda",
+                let mut area = ui.available_rect_before_wrap();
+                area.set_width(area.width().min(720.));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                    for (field, label) in [
+                        (&mut book.title, "Título"),
+                        (&mut book.author, "Autoría (opcional)"),
+                        (&mut book.isbn, "ISBN (opcional)"),
+                        (&mut book.publisher, "Editorial"),
+                        (&mut book.year, "Año"),
                     ] {
-                        ui.label(details::label(key));
+                        ui.label(strong(label, 14.));
                         ui.add(
-                            egui::TextEdit::singleline(book.fields.entry(key.into()).or_default())
+                            egui::TextEdit::singleline(field)
+                                .char_limit(240)
                                 .desired_width(f32::INFINITY)
-                                .char_limit(500),
+                                .margin(10),
                         );
+                        ui.add_space(6.);
+                    }
+                    ui.collapsing("Más datos del libro y del ejemplar", |ui| {
+                        ui.label(strong("Sinopsis", 14.));
+                        ui.add(
+                            egui::TextEdit::multiline(
+                                book.fields.entry("Sinopsis".into()).or_default(),
+                            )
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(4)
+                            .margin(10)
+                            .char_limit(5000),
+                        );
+                        let keys = [
+                            "Subtitulo",
+                            "Título original",
+                            "Lengua original",
+                            "Colaboradores",
+                            "Serie",
+                            "Género",
+                            "Páginas",
+                            "Encuadernación",
+                            "Colección",
+                            "NúmeroColección",
+                            "Edición",
+                            "LugarEdición",
+                            "País",
+                            "Lengua",
+                            "DepósitoLegal",
+                            "Extensión",
+                            "Dimensiones",
+                            "TipoFondo",
+                            "TipoEjemplar",
+                            "Signatura",
+                            "NumeroRegistro",
+                            "CódigoEjemplar",
+                            "Ubicación",
+                            "Procedencia",
+                            "Notas",
+                            "NotasEjemplar",
+                            "RestoPortada",
+                            "Autores",
+                            "CaracterísticasFísicas",
+                            "CodigoPaís",
+                            "CodigoLengua",
+                            "ISBN2",
+                            "ISBNEjemplar",
+                            "Descriptores",
+                            "CDUs",
+                            "Aplicaciones",
+                            "Fecha",
+                            "CódigoExterno",
+                            "CódigoLocal",
+                            "Lote",
+                            "Importe",
+                            "Moneda",
+                        ];
+                        for pair in keys.chunks(2) {
+                            ui.columns(2, |columns| {
+                                for (ui, key) in columns.iter_mut().zip(pair) {
+                                    ui.label(strong(details::label(key), 14.));
+                                    let value = book.fields.entry((*key).into()).or_default();
+                                    ui.add(
+                                        egui::TextEdit::singleline(value)
+                                            .desired_width(f32::INFINITY)
+                                            .margin(10)
+                                            .char_limit(500),
+                                    );
+                                }
+                            });
+                        }
+                    });
+                    if primary(ui, "Guardar libro", 150., 42.) {
+                        selected = Some(book.clone());
                     }
                 });
-                if primary(ui, "Guardar libro", 130., 36.) {
-                    selected = Some(book.clone());
-                }
             }
             Page::Results(books) => {
                 if books.is_empty() {
                     ui.label("Sin resultados. Prueba con otro título o usa «Añadir a mano».");
                     if !self.spain
                         && let Ok(Query::Isbn(code)) = Query::parse(&self.query)
-                        && primary(ui, "Buscar en ISBN España", 200., 36.)
+                        && primary(ui, "Buscar en ISBN España", 210., 42.)
                     {
                         spain_lookup = Some(Query::Spain(code));
                     }
                 }
                 if !books.is_empty() {
-                    ui.label(format!("{} resultados", books.len()));
+                    ui.label(if books.len() == 1 {
+                        "1 resultado".into()
+                    } else {
+                        format!("{} resultados", books.len())
+                    });
+                    ink_rule(ui);
                 }
-                for book in books.iter().take(self.visible) {
+                for (i, book) in books.iter().take(self.visible).enumerate() {
                     let saved = self.index.contains(book);
-                    if book_row(ui, book, |ui| {
-                        ui.vertical(|ui| {
+                    // A cover ID means that the result already comes from Open Library.
+                    let texture = self.covers.texture(ui.ctx(), book, book.cover_id.is_some());
+                    if book_row(ui, book, texture.as_ref(), |ui| {
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                             ui.add_enabled_ui(!saved, |ui| {
-                                if primary(
-                                    ui,
-                                    if saved { "Ya guardado" } else { "Guardar" },
-                                    116.,
-                                    32.,
-                                ) {
+                                let label = if saved { "Ya guardado" } else { "Guardar" };
+                                let button = egui::Button::new(strong(label, 14.5))
+                                    .min_size(vec2(120., 38.));
+                                if ui.add(button).clicked() {
                                     selected = Some(book.clone());
                                 }
                             });
@@ -694,7 +813,12 @@ impl Bookshelf {
                             }
                         });
                     }) {
-                        self.details = Some(details::Details::new(book));
+                        self.details = Some(details::Details::new(
+                            ui.ctx(),
+                            book,
+                            details::Origin::Result(i),
+                            false,
+                        ));
                     }
                 }
                 if books.len() > self.visible && ui.button("Mostrar más").clicked() {
@@ -773,7 +897,7 @@ impl Bookshelf {
             }
         }
         if self.index.len() == 0 {
-            illustration(
+            empty(
                 ui,
                 "Tu primer libro",
                 "Abre «Buscar libro nuevo» o importa un JSON en «Datos y copias».",
@@ -782,46 +906,46 @@ impl Bookshelf {
         }
         if self.matches.is_empty() {
             ui.label("No hay ningún libro guardado con esos datos.");
-            if primary(ui, "Buscar como libro nuevo", 222., 36.) {
+            if primary(ui, "Buscar como libro nuevo", 226., 42.) {
                 self.switch(true);
                 self.query = self.filter.clone();
                 self.search(ui.ctx());
             }
             return;
         }
-        let mut remove = None;
-        for &i in self.matches.iter().take(self.visible) {
+        // Only the visible rows are painted, so thousands of books scroll smoothly.
+        let shelf = Shelf::new(ui.available_width() - 10.); // Room for the scroll bar.
+        let (columns, step) = (shelf.columns, shelf.cell.y);
+        let rows = self.matches.len().div_ceil(columns);
+        let (area, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), rows as f32 * step),
+            egui::Sense::hover(),
+        );
+        let clip = ui.clip_rect();
+        let first = ((clip.top() - area.top()) / step).max(0.) as usize;
+        let last = (((clip.bottom() - area.top()) / step).max(0.).ceil() as usize).min(rows);
+        for n in first * columns..(last * columns).min(self.matches.len()) {
+            let i = self.matches[n];
+            let place = vec2(
+                (n % columns) as f32 * shelf.cell.x,
+                (n / columns) as f32 * step,
+            );
+            let r = egui::Rect::from_min_size(area.min + place, shelf.cell);
             let record = &self.index.items[i];
             let mut read = record.book.read;
-            if book_row(ui, &record.book, |ui| {
-                if let Some(saved) = record.saved {
-                    if ui.button("Quitar").clicked() {
-                        remove = Some(saved);
-                    }
-                } else if record.book.local_id.is_none() {
-                    ui.label("ABIES");
-                }
-                ui.checkbox(&mut read, "Leído");
-            }) {
-                self.details = Some(details::Details::new(&record.book));
+            let texture = self
+                .covers
+                .texture(ui.ctx(), &record.book, self.covers.auto);
+            let id = ui.scope_id().with(("book", i));
+            if on_shelf(ui, r, id, &record.book, texture.as_ref(), &mut read) {
+                self.details = Some(details::Details::new(
+                    ui.ctx(),
+                    &record.book,
+                    details::Origin::Shelf(i),
+                    record.saved.is_some(),
+                ));
             }
-            if read != record.book.read {
-                if read {
-                    self.read += 1;
-                } else {
-                    self.read -= 1;
-                }
-                self.index.set_read(&mut self.library, i, read);
-                self.dirty = true;
-            }
-        }
-        if self.matches.len() > self.visible && ui.button("Mostrar más").clicked() {
-            self.visible += 25;
-        }
-        if let Some(i) = remove {
-            self.removed = Some((i, self.library.books.remove(i)));
-            self.dirty = true;
-            self.refresh();
+            self.set_read(i, read);
         }
     }
 }

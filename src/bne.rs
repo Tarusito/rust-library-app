@@ -41,6 +41,16 @@ fn terms(code: &str) -> String {
     keys.join(" OR ")
 }
 
+// MARC text such as "|a Balzac|l Español". Repeated fields are separated by /**/.
+fn subfields(text: &str, code: char) -> Vec<&str> {
+    text.split(" /**/ ")
+        .flat_map(|field| field.split('|'))
+        .filter_map(|part| part.strip_prefix(code)?.strip_prefix(' '))
+        .map(|s| s.trim().trim_end_matches([',', ';', ':', '/', ' ']))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 fn books(rows: Vec<Row>, query: &Query) -> Vec<Book> {
     let mut hits = Vec::new();
     for row in rows {
@@ -63,7 +73,7 @@ fn books(rows: Vec<Row>, query: &Query) -> Vec<Book> {
         let mut book = Book {
             sources: vec!["BNE".into()],
             title: row.titulo.trim_end_matches([' ', ':', '/']).into(),
-            author: row.autores.replace(" /**/ ", " · "),
+            author: row.autores.replace(" /**/ ", " · ").replace(", ( ", " ("),
             isbn,
             year: row.fecha_de_publicacion,
             publisher: row.editorial.trim_end_matches([',', ' ']).into(),
@@ -91,7 +101,8 @@ fn books(rows: Vec<Row>, query: &Query) -> Vec<Book> {
             ("premios", "Premios"),
             ("material_anejo", "Material adicional"),
             ("genero_forma", "Género"),
-            ("tipo_de_documento", "TipoFondo"),
+            ("otras_lenguas", "Otras lenguas"),
+            ("nipo", "NIPO"),
         ] {
             if let Some(v) = row.fields.get(field) {
                 book.field(label, v);
@@ -109,6 +120,64 @@ fn books(rows: Vec<Row>, query: &Query) -> Vec<Book> {
                 book.field(label, value);
             }
         }
+        let raw = |field: &str| row.fields.get(field).map(String::as_str).unwrap_or("");
+        // MONOMODER-RECELE: "Monografía electrónica"
+        let kind = raw("tipo_de_documento");
+        book.field("TipoFondo", kind.split('"').nth(1).unwrap_or(kind));
+        for (field, code, label) in [
+            ("t_856", 'u', "Enlace digital"),
+            ("t_653", 'a', "Palabras clave"),
+            ("t_504", 'a', "Bibliografía"),
+            ("t_546", 'a', "Nota de lengua"),
+            ("t_020", 'q', "Encuadernación"),
+            ("t_024", 'a', "Otros identificadores"),
+        ] {
+            book.fill(label, &subfields(raw(field), code).join(" · "));
+        }
+        // 240 holds a uniform title. It is the original one when the record names a translation.
+        let uniform = subfields(raw("t_240"), 'a').join(" · ");
+        let translated =
+            !raw("lengua_original").is_empty() || !subfields(raw("t_240"), 'l').is_empty();
+        book.fill(
+            if translated {
+                "Título original"
+            } else {
+                "Título uniforme"
+            },
+            &uniform,
+        );
+        if let Some(title) = ["t_594", "t_500"]
+            .iter()
+            .flat_map(|f| subfields(raw(f), 'a'))
+            .find_map(|note| note.strip_prefix("Título original:"))
+        {
+            book.fill("Título original", title);
+        }
+        let people: Vec<_> = raw("t_700")
+            .split(" /**/ ")
+            .filter_map(|person| {
+                let name = subfields(person, 'a');
+                let role = subfields(person, 'e');
+                (!name.is_empty() && !role.is_empty())
+                    .then(|| format!("{} ({})", name.join(" "), role.join(", ")))
+            })
+            .collect();
+        book.fill("Colaboradores", &people.join(" · "));
+        let formats: Vec<_> = raw("t_776")
+            .split(" /**/ ")
+            .filter_map(|other| {
+                let code = subfields(other, 'z').join(", ");
+                let size = subfields(other, 'h').join(", ");
+                (!code.is_empty()).then(|| {
+                    if size.is_empty() {
+                        code
+                    } else {
+                        format!("{code} ({size})")
+                    }
+                })
+            })
+            .collect();
+        book.fill("Otros formatos", &formats.join(" · "));
         hits.push(book);
     }
     if let Query::Title(title) = query {
@@ -142,7 +211,7 @@ pub fn search(query: Query) -> Result<Vec<Book>, &'static str> {
         .query(field, value)
         .query(
             "fields",
-            "id,titulo,autores,isbn,fecha_de_publicacion,editorial,pais_de_publicacion,lengua_principal,lengua_original,deposito_legal,cdu,mencion_de_autores,edicion,lugar_de_publicacion,extension,otras_caracteristicas_fisicas,dimensiones,serie,tema,otros_titulos,notas,nota_de_contenido,premios,material_anejo,genero_forma,tipo_de_documento,t_245,t_490",
+            "id,titulo,autores,isbn,fecha_de_publicacion,editorial,pais_de_publicacion,lengua_principal,lengua_original,deposito_legal,cdu,mencion_de_autores,edicion,lugar_de_publicacion,extension,otras_caracteristicas_fisicas,dimensiones,serie,tema,otros_titulos,notas,nota_de_contenido,premios,material_anejo,genero_forma,tipo_de_documento,t_245,t_490,otras_lenguas,nipo,t_020,t_024,t_240,t_500,t_504,t_546,t_594,t_653,t_700,t_776,t_856",
         )
         .query("rowid", "150-0")
         .call()
@@ -177,6 +246,33 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].title, "A");
         assert_eq!(result[0].isbn, code);
+    }
+    #[test]
+    fn reads_marc_details() {
+        let fields = [
+            (
+                "t_240",
+                "|a Balzac et la petite tailleuse chinoise|l Español",
+            ),
+            ("t_700", "|a Serrat, Manuel|e trad. /**/ |a Otra persona"),
+            (
+                "t_776",
+                "|t A|h 575 p.|z 978-84-08-09310-7|w 99 /**/ |t A|z 84-1",
+            ),
+        ];
+        let row = Row {
+            titulo: "Balzac".into(),
+            fields: fields.map(|(k, v)| (k.into(), v.into())).into(),
+            ..Row::default()
+        };
+        let found = books(vec![row], &Query::Title("balzac".into()));
+        let f = &found[0].fields;
+        assert_eq!(
+            f["Título original"],
+            "Balzac et la petite tailleuse chinoise"
+        );
+        assert_eq!(f["Colaboradores"], "Serrat, Manuel (trad.)");
+        assert_eq!(f["Otros formatos"], "978-84-08-09310-7 (575 p.) · 84-1");
     }
     #[test]
     #[ignore = "Consulta real a la BNE"]

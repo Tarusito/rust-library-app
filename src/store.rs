@@ -66,6 +66,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS abies (seq INTEGER PRIMARY KEY, original TEXT NOT NULL CHECK(json_valid(original)));
             CREATE TABLE IF NOT EXISTS books (seq INTEGER PRIMARY KEY, isbn TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL CHECK(json_valid(details)));
             CREATE TABLE IF NOT EXISTS read_copies (copy_id TEXT PRIMARY KEY NOT NULL);
+            CREATE TABLE IF NOT EXISTS enriched (copy_id TEXT PRIMARY KEY NOT NULL, details TEXT NOT NULL CHECK(json_valid(details)));
             CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         let revision = db
             .query_row("SELECT revision FROM state WHERE id=1", [], |row| {
@@ -91,6 +92,13 @@ impl Store {
             .query_map([], |r| r.get(0))?
         {
             library.read_copies.insert(row?);
+        }
+        for row in tx
+            .prepare("SELECT copy_id, details FROM enriched")?
+            .query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
+        {
+            let (id, details) = row?;
+            library.enriched.insert(id, serde_json::from_str(&details)?);
         }
         let mut abies = Vec::new();
         for row in tx
@@ -131,7 +139,7 @@ impl Store {
                 add.execute(params![i as i64, serde_json::to_string(v)?])?;
             }
         }
-        tx.execute_batch("DELETE FROM books; DELETE FROM read_copies;")?;
+        tx.execute_batch("DELETE FROM books; DELETE FROM read_copies; DELETE FROM enriched;")?;
         for (i, b) in library.books.iter().enumerate() {
             tx.execute(
                 "INSERT INTO books VALUES(?,?,?,?)",
@@ -140,6 +148,12 @@ impl Store {
         }
         for id in &library.read_copies {
             tx.execute("INSERT INTO read_copies VALUES(?)", [id])?;
+        }
+        for (id, extra) in &library.enriched {
+            tx.execute(
+                "INSERT INTO enriched VALUES(?,?)",
+                params![id, serde_json::to_string(extra)?],
+            )?;
         }
         tx.execute(
             "INSERT OR REPLACE INTO state VALUES(1,?,?)",
@@ -242,6 +256,9 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
+        let mut found = index.items[0].book.clone();
+        found.field("Sinopsis", "Un río");
+        index.enrich(&mut lib, 0, &found);
         index.merge(&lib);
         let mut db = Store::open(dir.path().into()).unwrap();
         db.save(&index, &lib, true).unwrap();
@@ -250,6 +267,16 @@ mod tests {
         let (mut restored, saved) = db.load().unwrap();
         restored.merge(&saved);
         assert!(restored.items[2].book.read);
+        assert_eq!(restored.items[1].book.fields["Sinopsis"], "Un río");
+        assert!(
+            restored.items[1]
+                .book
+                .original
+                .as_ref()
+                .unwrap()
+                .get("Sinopsis")
+                .is_none()
+        );
         assert_eq!(
             restored.items[1].book.original.as_ref().unwrap()["ABIES"]["a"],
             1
@@ -264,6 +291,7 @@ mod tests {
         back.merge(&books);
         assert_eq!(back.len(), 3);
         assert!(back.items[2].book.read);
+        assert_eq!(back.items[1].book.fields["Sinopsis"], "Un río");
         let mut other = Store::open(dir.path().into()).unwrap();
         db.save(&index, &lib, false).unwrap();
         assert!(!other.is_current());

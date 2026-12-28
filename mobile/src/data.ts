@@ -111,7 +111,7 @@ function digit(d: string) {
 }
 export function signature(value: string) {
   try {
-    return Object.values(JSON.parse(value)).filter(Boolean).join(' · ') || ''
+    return Object.values(JSON.parse(value)).filter(Boolean).join(' ') || ''
   } catch {
     return value
   }

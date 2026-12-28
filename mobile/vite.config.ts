@@ -24,8 +24,8 @@ export default defineConfig(({ mode }) => {
           lang: 'es',
           description: 'Consulta tus libros y escanea un ISBN.',
           display: 'standalone',
-          theme_color: '#f8f6ee',
-          background_color: '#f8f6ee',
+          theme_color: '#fefdfc',
+          background_color: '#fefdfc',
           start_url: '/',
           icons: [192, 512].map((size) => ({
             src: '/icon-' + size + '.png',

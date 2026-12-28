@@ -25,7 +25,89 @@ pub fn search(agent: &ureq::Agent, isbn: &str) -> Result<Vec<Book>, &'static str
         .body_mut()
         .read_to_string()
         .map_err(|_| UNAVAILABLE)?;
-    parse(&html, isbn)
+    let mut books = parse(&html, isbn)?;
+    // The result list is enough on its own, so a failure here only means fewer fields.
+    if let Some(book) = books.first_mut()
+        && let Some(path) = detail_link(&html, isbn)
+        && let Ok(mut page) = agent.get(format!("https://www.mcu.es{path}")).call()
+        && let Ok(html) = page.body_mut().read_to_string()
+    {
+        details(&html, book);
+    }
+    Ok(books)
+}
+
+fn detail_link(html: &str, isbn: &str) -> Option<String> {
+    let doc = Html::parse_document(html);
+    doc.select(&Selector::parse(".isbnResultado .camposCheck a").ok()?)
+        .find(|a| isbn13(&a.text().collect::<String>()).as_deref() == Ok(isbn))
+        .and_then(|a| a.value().attr("href"))
+        .filter(|path| path.starts_with("/webISBN/tituloDetalle.do?"))
+        .map(str::to_owned)
+}
+
+fn details(html: &str, book: &mut Book) {
+    let doc = Html::parse_document(html);
+    let select = |s| Selector::parse(s).expect("static catalogue selector");
+    let clean = |text: String| {
+        text.replace("[Ver títulos]", "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if let Some(code) = doc.select(&select(".fichaISBN .cabInfAd strong")).next() {
+        book.field("ISBN-10", &clean(code.text().collect()));
+    }
+    for row in doc.select(&select(".fichaISBN tr")) {
+        let (Some(th), Some(td)) = (
+            row.select(&select("th")).next(),
+            row.select(&select("td")).next(),
+        ) else {
+            continue;
+        };
+        let name = clean(th.text().collect());
+        let name = name.trim_end_matches(':');
+        let mut values: Vec<_> = td
+            .select(&select("span"))
+            .map(|s| clean(s.text().collect()))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if values.is_empty() {
+            values.push(clean(td.text().collect()));
+        }
+        let value = values.join(" · ");
+        let label = match name {
+            "Título" => continue,
+            "Autor/es" => {
+                // "Name ; tr." marks a contributor. The rest are authors.
+                let (people, authors): (Vec<_>, Vec<_>) =
+                    values.into_iter().partition(|p| p.contains(" ;"));
+                if !authors.is_empty() {
+                    book.author = authors.join(" · ");
+                }
+                let people: Vec<_> = people
+                    .iter()
+                    .filter_map(|p| p.split_once(" ;"))
+                    .map(|(name, role)| format!("{name} ({})", role.trim()))
+                    .collect();
+                book.field("Colaboradores", &people.join(" · "));
+                continue;
+            }
+            "Publicación" => {
+                book.publisher = value;
+                continue;
+            }
+            "Lengua de publicación" => "Lengua",
+            "Lengua/s de traducción" => "Lengua original",
+            "Fecha Edición" => "Fecha de edición",
+            "Fecha Impresión" => "Fecha de impresión",
+            "Descripción" => "Extensión",
+            "Materia/s" => "Descriptores",
+            "Precio" => "Precio de catálogo",
+            other => other,
+        };
+        book.field(label, &value);
+    }
 }
 
 fn parse(html: &str, isbn: &str) -> Result<Vec<Book>, &'static str> {
@@ -95,5 +177,25 @@ mod tests {
         assert_eq!(found[0].author, "Ana");
         assert_eq!(found[0].year, "1999");
         assert!(parse(html, "9780306406157").is_err());
+    }
+    #[test]
+    fn reads_the_detail_page() {
+        let html = r#"<div class="fichaISBN"><div class="cabInfAd"><span>ISBN 10: <strong>84-7888-445-9</strong></span></div>
+        <table><tr><th>Título:</th><td><strong>Un título</strong></td></tr>
+        <tr><th>Autor/es:</th><td><span> Ana <a>[Ver títulos]</a></span><span> Luz Díaz
+          ;
+          tr. <a>[Ver títulos]</a></span></td></tr>
+        <tr><th>Publicación:</th><td><span><a>Salamandra</a></span></td></tr>
+        <tr><th>Descripción:</th><td>256 p.  22x14 cm </td></tr>
+        <tr><th>Precio:</th><td>16.30 Euros</td></tr></table></div>"#;
+        let mut book = Book::default();
+        details(html, &mut book);
+        assert_eq!((&*book.author, &*book.publisher), ("Ana", "Salamandra"));
+        assert_eq!(book.fields["Colaboradores"], "Luz Díaz (tr.)");
+        assert_eq!(book.fields["Extensión"], "256 p. 22x14 cm");
+        assert_eq!(book.fields["Precio de catálogo"], "16.30 Euros");
+        let list = r#"<div class="isbnResultado"><div class="camposCheck"><a href="/webISBN/tituloDetalle.do?a=1">978-84-7888-445-2</a></div></div>"#;
+        assert!(detail_link(list, "9788478884452").is_some());
+        assert!(detail_link(&list.replace("/webISBN", "https://x"), "9788478884452").is_none());
     }
 }

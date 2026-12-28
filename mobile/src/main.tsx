@@ -1,18 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import {
-  ArrowRight,
-  ChevronRight,
-  LogOut,
-  RefreshCw,
-  ScanBarcode,
-  Search,
-  X,
-  BookOpen,
-  Check,
-  WifiOff,
-} from 'lucide-react'
+import { LogOut, RefreshCw, ScanBarcode, Search, X, BookOpen, WifiOff } from 'lucide-react'
 import {
   auth,
   cached,
@@ -27,12 +16,7 @@ import {
 import './style.css'
 
 function Brand() {
-  return (
-    <div className="brand">
-      <img width="38" height="38" src="/icon-192.png" alt="" />
-      Mi biblioteca
-    </div>
-  )
+  return <div className="brand">Mi biblioteca</div>
 }
 function Login() {
   const [error, setError] = useState(''),
@@ -40,13 +24,6 @@ function Login() {
   return (
     <section className="login">
       <Brand />
-      <div className="spines" aria-hidden>
-        {['#194d44', '#edab5c', '#d56a48', '#27695b', '#f4e3bf', '#d56a48', '#9dc6af'].map(
-          (c, i) => (
-            <i key={i} style={{ background: c }} />
-          ),
-        )}
-      </div>
       <h1>
         Tu biblioteca
         <br />
@@ -84,9 +61,8 @@ function Login() {
             <input name="password" type="password" autoComplete="current-password" required />
           </label>
           {error && <p role="alert">{error}</p>}
-          <button className="primary" disabled={busy}>
+          <button className="primary" type="submit" disabled={busy} aria-busy={busy}>
             {busy ? 'Conectando…' : 'Abrir biblioteca'}
-            <ArrowRight />
           </button>
           <small>
             Usa tu cuenta de consulta. La biblioteca queda disponible sin conexión en este teléfono
@@ -116,7 +92,7 @@ function Sheet({
     <dialog ref={ref} aria-label={title} onCancel={close}>
       <header>
         <strong>{title}</strong>
-        <button onClick={close} aria-label="Cerrar">
+        <button type="button" className="icon" onClick={close} aria-label="Cerrar">
           <X />
         </button>
       </header>
@@ -147,7 +123,7 @@ function Camera({ choose }: { choose: (s?: string) => void }) {
           <div className="camera">
             <video ref={video} muted playsInline />
           </div>
-          <p>Centra el código de barras completo y mantén el libro quieto.</p>
+          <p className="hint">Centra el código de barras completo y mantén el libro quieto.</p>
         </>
       )}
     </Sheet>
@@ -157,7 +133,7 @@ function Cover({ b }: { b: Book }) {
   const [failed, fail] = useState(false)
   const key = b.cover ? 'id/' + b.cover : b.isbn ? 'isbn/' + b.isbn : ''
   return (
-    <div className={'cover c' + (b.title.length % 5)}>
+    <div className={'cover ' + tone(b)}>
       {key && !failed ? (
         <img
           onError={() => fail(true)}
@@ -167,10 +143,18 @@ function Cover({ b }: { b: Book }) {
           src={'https://covers.openlibrary.org/b/' + key + '-M.jpg?default=false'}
         />
       ) : (
-        <BookOpen />
+        <BookOpen aria-hidden />
       )}
     </div>
   )
+}
+// Bindings without a cover take one of five tones and three heights, always the same per title.
+function tone(b: Book) {
+  const n = [...b.title].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 9973, 7)
+  return 'tone-' + (n % 5) + ' tall-' + (n % 4)
+}
+function Tag({ read }: { read: boolean }) {
+  return <span className={read ? 'tag tag-read' : 'tag'}>{read ? 'Leído' : 'Por leer'}</span>
 }
 function Details({ b, close }: { b: Book; close: () => void }) {
   const labels = [
@@ -190,9 +174,9 @@ function Details({ b, close }: { b: Book; close: () => void }) {
         <Cover b={b} />
         <div>
           <h2>{b.title}</h2>
-          <p>{b.subtitle}</p>
+          {b.subtitle && <p className="subtitle">{b.subtitle}</p>}
           <p>{b.author}</p>
-          <strong>{b.read ? 'Leído' : 'Por leer'}</strong>
+          <Tag read={b.read} />
         </div>
       </div>
       <dl>
@@ -302,6 +286,7 @@ function Catalog({ user }: { user: User }) {
       <header>
         <Brand />
         <button
+          type="button"
           className="icon"
           aria-label="Actualizar catálogo"
           disabled={busy}
@@ -310,6 +295,7 @@ function Catalog({ user }: { user: User }) {
           <RefreshCw className={busy ? 'spin' : ''} />
         </button>
         <button
+          type="button"
           className="icon"
           aria-label="Cerrar sesión"
           onClick={() => {
@@ -322,66 +308,88 @@ function Catalog({ user }: { user: User }) {
       <section className="tools">
         <div className="summary">
           <h1>Mis libros</h1>
-          <span>{rows.length.toLocaleString('es-ES')} en total</span>
+          <span>
+            <b>{rows.length.toLocaleString('es-ES')}</b> en total
+          </span>
         </div>
         <small role="status">
           {status && status.startsWith('Sin ') && <WifiOff size={16} />}
           {status || 'Última sincronización'}
-          {date && ' · ' + date}
+          {date && (status ? '. Copia del ' : ': ') + date}
         </small>
-        <div className="search">
-          <label>
-            <Search />
-            <input
-              aria-label="Buscar"
-              type="search"
-              value={query}
-              placeholder="Título, autor, ISBN…"
-              onChange={(e) => {
-                setQuery(e.target.value)
-                setLimit(40)
-              }}
-            />
-          </label>
-          <button aria-label="Escanear ISBN" onClick={() => setCamera(true)}>
-            <ScanBarcode size={28} />
-          </button>
-        </div>
-        <nav>
-          {['Todos', 'Por leer', 'Leídos'].map((f) => (
-            <button
-              key={f}
-              aria-pressed={filter === f}
-              onClick={() => {
-                setFilter(f)
-                setLimit(40)
-              }}
-            >
-              {f}
-            </button>
-          ))}
-        </nav>
       </section>
+      <div className="search">
+        <label>
+          <Search />
+          <input
+            aria-label="Buscar"
+            type="search"
+            value={query}
+            placeholder="Título, autor, ISBN…"
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setLimit(40)
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className="scan"
+          aria-label="Escanear ISBN"
+          onClick={() => setCamera(true)}
+        >
+          <ScanBarcode size={26} />
+        </button>
+      </div>
+      <nav aria-label="Estado de lectura">
+        {['Todos', 'Por leer', 'Leídos'].map((f) => (
+          <button
+            type="button"
+            key={f}
+            aria-pressed={filter === f}
+            onClick={() => {
+              setFilter(f)
+              setLimit(40)
+            }}
+          >
+            {f}
+          </button>
+        ))}
+      </nav>
       <div className="list">
         {(query || filter !== 'Todos') && (
           <small aria-live="polite">{results.length} resultados</small>
         )}
-        {results.slice(0, limit).map(({ id, b }) => (
-          <button className="row" key={id} onClick={() => setDetail(id)}>
-            <span className={'spine c' + (b.title.length % 5)} aria-hidden>
-              <BookOpen size={20} />
-            </span>
-            <span className="description">
-              <strong>{b.title}</strong>
-              <span>{b.author || b.publisher}</span>
-              <small>{[b.year, b.code || b.isbn].filter(Boolean).join(' · ')}</small>
-            </span>
-            {b.read && <Check size={18} aria-label="Leído" />}
-            <ChevronRight size={19} />
-          </button>
-        ))}
+        <div className="shelf" aria-busy={busy && !data}>
+          {!data &&
+            busy &&
+            Array.from({ length: 9 }, (_, i) => (
+              <span className="book" key={i} aria-hidden>
+                <span className="stand">
+                  <span className={'binding blank tall-' + (i % 4)} />
+                </span>
+              </span>
+            ))}
+          {results.slice(0, limit).map(({ id, b }) => (
+            <button type="button" className="book" key={id} onClick={() => setDetail(id)}>
+              <span className="stand">
+                <span className={'binding ' + tone(b)}>
+                  <strong>{b.title}</strong>
+                </span>
+              </span>
+              <span className="description">
+                <span>{b.author || b.publisher}</span>
+                <small>
+                  {b.year && <span>{b.year}</span>}
+                  {(b.code || b.isbn) && <span>{b.code || b.isbn}</span>}
+                </small>
+                {b.read && <Tag read />}
+              </span>
+            </button>
+          ))}
+        </div>
         {results.length > limit && (
-          <button className="more" onClick={() => setLimit((n) => n + 40)}>
+          <button type="button" className="more" onClick={() => setLimit((n) => n + 40)}>
             Mostrar más
           </button>
         )}
