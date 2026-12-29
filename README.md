@@ -49,7 +49,7 @@ cargo run --locked
 ```
 
 - **Windows**. Ejecuta `cargo build --release --locked` para crear `target/release/rust-library-app.exe`.
-- **macOS**. Ejecuta `./packaging/macos.sh` para crear `target/release/Mi biblioteca.app` con el permiso de cámara y una firma local. Para abrirla, ejecuta `open "target/release/Mi biblioteca.app"`.
+- **macOS**. Ejecuta `./packaging/macos.sh` para crear `target/release/Mi biblioteca.app` con el permiso de cámara y una firma local. También crea el instalador `target/release/Mi-biblioteca.dmg`, para Mac con chip de Apple si se compila en uno de ellos. Para abrirla, ejecuta `open "target/release/Mi biblioteca.app"`.
 
 ## Pruebas
 

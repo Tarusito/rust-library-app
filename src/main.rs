@@ -24,10 +24,20 @@ fn choose_file() -> Option<std::path::PathBuf> {
         .add_filter("JSON", &["json"])
         .pick_file()
 }
+// macOS takes the icon from the bundle. An empty one keeps egui from replacing it.
+#[cfg(not(windows))]
+fn window_icon() -> egui::IconData {
+    egui::IconData::default()
+}
+#[cfg(windows)]
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).unwrap_or_default()
+}
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 740.0])
+            .with_icon(window_icon())
             .with_min_inner_size([800.0, 520.0]),
         ..Default::default()
     };

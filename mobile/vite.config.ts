@@ -27,15 +27,22 @@ export default defineConfig(({ mode }) => {
           theme_color: '#fefdfc',
           background_color: '#fefdfc',
           start_url: '/',
-          icons: [192, 512].map((size) => ({
-            src: '/icon-' + size + '.png',
-            type: 'image/png',
-            sizes: size + 'x' + size,
-            purpose: 'any maskable',
-          })),
+          icons: [
+            { src: '/icon-192.png', type: 'image/png', sizes: '192x192', purpose: 'any' },
+            { src: '/icon-512.png', type: 'image/png', sizes: '512x512', purpose: 'any' },
+            // Android crops this one to its own shape.
+            {
+              src: '/icon-maskable-512.png',
+              type: 'image/png',
+              sizes: '512x512',
+              purpose: 'maskable',
+            },
+          ],
         },
+        // The phone keeps the icon when it installs the app, so it is not needed offline.
+        includeManifestIcons: false,
         workbox: {
-          globPatterns: ['**/*.{html,js,css,png,webmanifest}'],
+          globPatterns: ['**/*.{html,js,css,webmanifest}'],
           navigateFallback: '/index.html',
           cleanupOutdatedCaches: true,
         },
