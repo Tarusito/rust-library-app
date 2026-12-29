@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
-import { LogOut, RefreshCw, ScanBarcode, Search, X, BookOpen, WifiOff } from 'lucide-react'
+import { LogOut, RefreshCw, ScanBarcode, Search, X, Check, BookOpen, WifiOff } from 'lucide-react'
 import {
   auth,
   cached,
   forget,
   refresh,
   normalize,
-  isbn,
+  find,
+  answer,
   signature,
+  type Answer,
   type Book,
+  type Row,
   type Snapshot,
 } from './data'
 import './style.css'
@@ -65,8 +68,8 @@ function Login() {
             {busy ? 'Conectando…' : 'Abrir biblioteca'}
           </button>
           <small>
-            Usa tu cuenta de consulta. La biblioteca queda disponible sin conexión en este teléfono
-            hasta que cierres sesión.
+            Usa el mismo correo y contraseña que en el ordenador. La biblioteca queda disponible sin
+            conexión en este teléfono hasta que cierres sesión.
           </small>
         </form>
       )}
@@ -153,9 +156,6 @@ function tone(b: Book) {
   const n = [...b.title].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 9973, 7)
   return 'tone-' + (n % 5) + ' tall-' + (n % 4)
 }
-function Tag({ read }: { read: boolean }) {
-  return <span className={read ? 'tag tag-read' : 'tag'}>{read ? 'Leído' : 'Por leer'}</span>
-}
 function Details({ b, close }: { b: Book; close: () => void }) {
   const labels = [
     ['ISBN', b.isbn],
@@ -176,7 +176,6 @@ function Details({ b, close }: { b: Book; close: () => void }) {
           <h2>{b.title}</h2>
           {b.subtitle && <p className="subtitle">{b.subtitle}</p>}
           <p>{b.author}</p>
-          <Tag read={b.read} />
         </div>
       </div>
       <dl>
@@ -192,17 +191,108 @@ function Details({ b, close }: { b: Book; close: () => void }) {
     </Sheet>
   )
 }
+const COPIES = 3
+function Verdict({
+  result,
+  query,
+  without,
+  stale,
+  open,
+  byTitle,
+}: {
+  result?: Answer
+  query: string
+  without: number
+  stale: string
+  open: (id: string) => void
+  byTitle: () => void
+}) {
+  const yes = result?.kind === 'yes' ? result.copies : []
+  const book = yes[0]?.b
+  return (
+    <section className={result ? 'verdict verdict-' + result.kind : ''} aria-label="Respuesta">
+      {/* Always mounted, so that a screen reader announces each new answer. */}
+      <div role="status">
+        {book && (
+          <>
+            <h2>
+              <Check aria-hidden /> Sí, lo tienes
+            </h2>
+            <p className="verdict-title">{book.title}</p>
+            {book.author && <p>{book.author}</p>}
+            {yes.length > 1 && <p>{yes.length.toLocaleString('es-ES')} ejemplares</p>}
+          </>
+        )}
+        {result?.kind === 'no' && (
+          <>
+            <h2>
+              <X aria-hidden /> No lo tienes
+            </h2>
+            <p>
+              {result.code
+                ? `Ningún libro tiene el ISBN ${result.code}.`
+                : `Ningún libro coincide con «${query.trim()}». Revisa cómo está escrito o prueba con menos palabras.`}
+            </p>
+            {result.code && without > 0 && (
+              <p>
+                {without === 1
+                  ? 'Uno de tus libros no tiene ISBN. Compruébalo también por el título.'
+                  : `${without.toLocaleString('es-ES')} de tus libros no tienen ISBN. Compruébalo también por el título.`}
+              </p>
+            )}
+          </>
+        )}
+        {result?.kind === 'invalid' && (
+          <>
+            <h2>Ese ISBN no es válido</h2>
+            <p>Falta algún número o hay uno equivocado. Revísalo o escanea el código.</p>
+          </>
+        )}
+        {result && result.kind !== 'invalid' && stale && <p>{stale}</p>}
+      </div>
+      {result?.kind === 'no' && result.code && without > 0 && (
+        <button type="button" className="more" onClick={byTitle}>
+          Buscar por título
+        </button>
+      )}
+      {book && (
+        <ul>
+          {yes.slice(0, COPIES).map(({ id, b }) => {
+            const shelf = signature(b.shelf)
+            return (
+              <li key={id}>
+                <button type="button" onClick={() => open(id)}>
+                  <span>
+                    {/* ABIES often leaves the location empty. The call number is then the way to find it. */}
+                    <b>{b.location || (shelf ? `Signatura ${shelf}` : 'Sin signatura')}</b>
+                    {b.location && shelf && <span>Signatura {shelf}</span>}
+                    <span>
+                      {[b.publisher, b.year].filter(Boolean).join(', ')}{' '}
+                      {b.code && <span className="code">{b.code}</span>}
+                    </span>
+                  </span>
+                  <u>Ver ficha</u>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
 function Catalog({ user }: { user: User }) {
   const [data, setData] = useState<Snapshot>(),
     [status, setStatus] = useState('Actualizando…'),
     [busy, setBusy] = useState(false)
   const [query, setQuery] = useState(''),
-    [filter, setFilter] = useState('Todos'),
     [limit, setLimit] = useState(40)
   const [detail, setDetail] = useState<string>(),
     [camera, setCamera] = useState(false),
     [reload, retry] = useState(0)
   const controller = useRef<AbortController | null>(null)
+  const input = useRef<HTMLInputElement>(null),
+    top = useRef<HTMLElement>(null)
   async function logout() {
     controller.current?.abort()
     await forget(user)
@@ -271,13 +361,20 @@ function Catalog({ user }: { user: User }) {
         .sort((a, b) => a.b.title.localeCompare(b.b.title, 'es')),
     [data],
   )
-  const code = isbn(query),
-    words = normalize(query).split(' ')
-  const results = rows.filter(
-    ({ b, text }) =>
-      (filter === 'Todos' || b.read === (filter === 'Leídos')) &&
-      (code ? b.isbn === code : words.every((w) => text.includes(w))),
+  const hits = useMemo(() => find(rows, query), [rows, query])
+  const result = useMemo(
+    () => (data && query.trim() ? answer(rows, hits, query) : undefined),
+    [data, rows, hits, query],
   )
+  const without = useMemo(() => rows.filter(({ b }) => !b.isbn).length, [rows])
+  // The answer already shows its first copies. The shelf holds the rest.
+  const results: Row[] =
+    result?.kind === 'yes' ? [...result.copies.slice(COPIES), ...result.others] : hits
+  // Keeps the answer in view when the shelf had been scrolled.
+  useEffect(() => {
+    const y = top.current ? top.current.offsetTop + top.current.offsetHeight : 0
+    if (query && window.scrollY > y) window.scrollTo({ top: y })
+  }, [query])
   const date =
     data &&
     new Date(data.updated).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })
@@ -305,7 +402,7 @@ function Catalog({ user }: { user: User }) {
           <LogOut />
         </button>
       </header>
-      <section className="tools">
+      <section className="tools" ref={top}>
         <div className="summary">
           <h1>Mis libros</h1>
           <span>
@@ -322,6 +419,7 @@ function Catalog({ user }: { user: User }) {
         <label>
           <Search />
           <input
+            ref={input}
             aria-label="Buscar"
             type="search"
             value={query}
@@ -341,24 +439,26 @@ function Catalog({ user }: { user: User }) {
           <ScanBarcode size={26} />
         </button>
       </div>
-      <nav aria-label="Estado de lectura">
-        {['Todos', 'Por leer', 'Leídos'].map((f) => (
-          <button
-            type="button"
-            key={f}
-            aria-pressed={filter === f}
-            onClick={() => {
-              setFilter(f)
-              setLimit(40)
-            }}
-          >
-            {f}
-          </button>
-        ))}
-      </nav>
+      <Verdict
+        result={result}
+        query={query}
+        without={without}
+        stale={status && date ? `Según la copia del ${date}.` : ''}
+        open={setDetail}
+        byTitle={() => {
+          setQuery('')
+          input.current?.focus()
+        }}
+      />
       <div className="list">
-        {(query || filter !== 'Todos') && (
-          <small aria-live="polite">{results.length} resultados</small>
+        {query && results.length > 0 && (
+          <small aria-live="polite">
+            {result?.kind === 'yes'
+              ? 'También coinciden'
+              : results.length === 1
+                ? '1 resultado'
+                : results.length.toLocaleString('es-ES') + ' resultados'}
+          </small>
         )}
         <div className="shelf" aria-busy={busy && !data}>
           {!data &&
@@ -383,7 +483,6 @@ function Catalog({ user }: { user: User }) {
                   {b.year && <span>{b.year}</span>}
                   {(b.code || b.isbn) && <span>{b.code || b.isbn}</span>}
                 </small>
-                {b.read && <Tag read />}
               </span>
             </button>
           ))}
@@ -393,11 +492,11 @@ function Catalog({ user }: { user: User }) {
             Mostrar más
           </button>
         )}
-        {!results.length && !busy && (
+        {!results.length && !busy && !result && (
           <p>
-            {data
-              ? 'No hay libros que coincidan. Prueba con otro título o ISBN.'
-              : 'No hay una copia disponible en este dispositivo.'}
+            {!data
+              ? 'No hay una copia disponible en este dispositivo.'
+              : 'No hay libros que coincidan. Prueba con otro título o ISBN.'}
           </p>
         )}
       </div>
@@ -409,7 +508,6 @@ function Catalog({ user }: { user: User }) {
           choose={(s) => {
             setCamera(false)
             if (s) {
-              setFilter('Todos')
               setQuery(s)
               setLimit(40)
             }

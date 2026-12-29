@@ -16,10 +16,9 @@ const INK_2: Color = Color::from_rgb(41, 41, 41);
 const RULE: Color = Color::from_rgb(219, 219, 216);
 // Edges of fields, buttons and checkboxes: 3.4:1 on paper.
 const EDGE: Color = Color::from_rgb(138, 138, 135);
-// Teal means read, and marks the focus. Nothing else uses it.
+// Teal marks the focus and the selected text. Nothing else uses it.
 const ACCENT: Color = Color::from_rgb(0, 116, 109);
-const READ: Color = Color::from_rgb(195, 243, 239);
-const READ_INK: Color = Color::from_rgb(2, 45, 43);
+const SELECTED: Color = Color::from_rgb(195, 243, 239);
 
 const RADIUS: u8 = 10;
 const BOLD: &str = "bold";
@@ -84,7 +83,7 @@ pub fn install(ctx: &egui::Context) {
         v.menu_corner_radius = 12.into();
         v.extreme_bg_color = PAPER;
         v.hyperlink_color = INK;
-        v.selection.bg_fill = READ;
+        v.selection.bg_fill = SELECTED;
         v.selection.stroke = Stroke::new(2., ACCENT);
         let w = &mut v.widgets;
         w.noninteractive.fg_stroke.color = INK_2;
@@ -193,28 +192,25 @@ fn thousands(n: usize) -> String {
     out
 }
 
-pub fn shelf_head(ui: &mut Ui, total: usize, read: usize) {
+pub fn shelf_head(ui: &mut Ui, total: usize) {
     ui.horizontal(|ui| {
         ui.label(head("Mis libros", 32.));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 20.;
-            for (n, one, many) in [(read, "leído", "leídos"), (total, "libro", "libros")] {
-                let p = ui.painter().clone();
-                let figure = p.layout_no_wrap(thousands(n), bold(32.), INK);
-                let word = if n == 1 { one } else { many };
-                let word = p.layout_no_wrap(word.into(), FontId::proportional(15.), MUTED);
-                let width = figure.size().x + 6. + word.size().x;
-                let (r, _) = ui.allocate_exact_size(vec2(width, figure.size().y), Sense::hover());
-                // Both runs stand on the same baseline.
-                let baseline = |g: &egui::Galley| {
-                    let row = &g.rows[0];
-                    row.pos.y + row.glyphs.first().map_or(0., |glyph| glyph.pos.y)
-                };
-                let drop = baseline(&figure) - baseline(&word);
-                let at = r.min + vec2(figure.size().x + 6., drop);
-                p.galley(r.min, figure, INK);
-                p.galley(at, word, MUTED);
-            }
+            let p = ui.painter().clone();
+            let figure = p.layout_no_wrap(thousands(total), bold(32.), INK);
+            let word = if total == 1 { "libro" } else { "libros" };
+            let word = p.layout_no_wrap(word.into(), FontId::proportional(15.), MUTED);
+            let width = figure.size().x + 6. + word.size().x;
+            let (r, _) = ui.allocate_exact_size(vec2(width, figure.size().y), Sense::hover());
+            // Both runs stand on the same baseline.
+            let baseline = |g: &egui::Galley| {
+                let row = &g.rows[0];
+                row.pos.y + row.glyphs.first().map_or(0., |glyph| glyph.pos.y)
+            };
+            let drop = baseline(&figure) - baseline(&word);
+            let at = r.min + vec2(figure.size().x + 6., drop);
+            p.galley(r.min, figure, INK);
+            p.galley(at, word, MUTED);
         });
     });
 }
@@ -294,55 +290,6 @@ pub fn source_tag(ui: &mut Ui, name: &str) {
     ui.painter().galley(r.min + vec2(10., 3.), text, MUTED);
 }
 
-/// The reading state and its control: a box to tick that turns into a teal tag.
-pub fn read_toggle(ui: &mut Ui, read: &mut bool) -> bool {
-    let text = ui.painter().layout_no_wrap(
-        "Leído".into(),
-        demi(13.5),
-        if *read { READ_INK } else { INK_2 },
-    );
-    let (r, response) = ui.allocate_exact_size(vec2(text.size().x + 38., 28.), Sense::click());
-    if response.clicked() {
-        *read = !*read;
-    }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, true, *read, "Leído")
-    });
-    let p = ui.painter();
-    let hover = response.hovered();
-    if *read {
-        p.rect_filled(r, 14, READ);
-    } else {
-        let edge = if hover { INK } else { RULE };
-        p.rect_stroke(r, 14, Stroke::new(1., edge), egui::StrokeKind::Inside);
-    }
-    let mark = pos2(r.left() + 16., r.center().y);
-    if *read {
-        p.line(
-            vec![
-                mark + vec2(-5., 0.),
-                mark + vec2(-1.5, 3.5),
-                mark + vec2(5., -4.),
-            ],
-            Stroke::new(2., READ_INK),
-        );
-    } else {
-        p.rect_stroke(
-            Rect::from_center_size(mark, vec2(12., 12.)),
-            3,
-            Stroke::new(1.5, MUTED),
-            egui::StrokeKind::Inside,
-        );
-    }
-    p.galley(
-        pos2(r.left() + 27., r.center().y - text.size().y / 2.),
-        text,
-        INK,
-    );
-    focus_ring(ui, &response, r, 14);
-    response.clicked()
-}
-
 fn lines(
     ui: &Ui,
     text: &str,
@@ -420,7 +367,7 @@ pub fn cover(ui: &Ui, space: Rect, book: &Book, texture: Option<&TextureHandle>)
 
 const CELL_WIDTH: f32 = 164.;
 const CELL_PADDING: f32 = 20.;
-const CAPTION_HEIGHT: f32 = 146.;
+const CAPTION_HEIGHT: f32 = 124.;
 
 /// The measures of a shelf that fits in `width`.
 pub struct Shelf {
@@ -447,12 +394,11 @@ pub fn on_shelf(
     id: egui::Id,
     book: &Book,
     texture: Option<&TextureHandle>,
-    read: &mut bool,
 ) -> bool {
     let width = r.width() - CELL_PADDING;
     let base = r.bottom() - CAPTION_HEIGHT;
     let stand = Rect::from_min_max(r.min, pos2(r.left() + width, base));
-    let hit = Rect::from_min_max(r.min, pos2(r.left() + width, base + 76.));
+    let hit = Rect::from_min_max(r.min, pos2(r.left() + width, base + 92.));
     let response = ui
         .interact(hit, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -497,22 +443,10 @@ pub fn on_shelf(
         INK_2,
         rows,
     );
-    let foot = Rect::from_min_size(pos2(r.left(), base + 80.), vec2(width, 28.));
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .id_salt(id)
-            .max_rect(foot)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            read_toggle(ui, read);
-            // Copies of the same title are told apart by their number.
-            if let Some(copy) = book.local_id {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(note(format!("n.º {copy}"))).truncate());
-                });
-            }
-        },
-    );
+    // Copies of the same title are told apart by their number.
+    if let Some(copy) = book.local_id {
+        text(&format!("n.º {copy}"), FontId::proportional(13.), MUTED, 1);
+    }
     response.on_hover_text(&book.title).clicked()
 }
 

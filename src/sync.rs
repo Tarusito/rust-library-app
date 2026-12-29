@@ -8,9 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 type Response<T> = Result<T, &'static str>;
-const AUTH: &str = "Revisa la cuenta de escritorio, la contraseña y el proyecto.";
+const AUTH: &str = "Revisa el correo, la contraseña y el proyecto.";
 const NETWORK: &str = "Firebase no responde. Se reintentará en un minuto.";
-const ACCESS: &str = "Acceso denegado. Revisa las reglas y el UID de escritorio.";
+const ACCESS: &str = "Acceso denegado. Revisa las reglas y el UID del usuario.";
 const VAULT: &str = "No se pudo acceder al almacén de credenciales. Inicia sesión de nuevo.";
 const CONFLICT: &str = "La nube tiene otra versión. No se sobrescribió. Usa el ordenador principal o restaura su última copia.";
 
@@ -74,10 +74,13 @@ fn catalog(index: &Index) -> Books {
             key
         };
         let field = |k: &str| b.fields.get(k).map(String::as_str).unwrap_or("");
-        books.insert(key,json!({"title":b.title,"author":b.author,"publisher":b.publisher,"year":b.year,
-            "isbn":b.isbn,"read":b.read,"collection":field("Colección"),"code":field("CódigoEjemplar"),
+        books.insert(
+            key,
+            json!({"title":b.title,"author":b.author,"publisher":b.publisher,"year":b.year,
+            "isbn":b.isbn,"collection":field("Colección"),"code":field("CódigoEjemplar"),
             "location":field("Ubicación"),"shelf":field("Signatura"),"subtitle":field("Subtitulo"),
-            "edition":field("Edición"),"cover":b.cover_id,"language":field("Lengua")}));
+            "edition":field("Edición"),"cover":b.cover_id,"language":field("Lengua")}),
+        );
     }
     books
 }
@@ -391,7 +394,7 @@ impl Cloud {
             }
             if let Some(config)=self.draft.clone().or_else(||self.config.clone()){
                 ui.label(format!("Destino: {}",config.database_url));
-                ui.add(egui::TextEdit::singleline(&mut self.email).hint_text("Correo de escritorio"));
+                ui.add(egui::TextEdit::singleline(&mut self.email).hint_text("Correo"));
                 ui.add(egui::TextEdit::singleline(&mut self.password).password(true).hint_text("Contraseña"));
                 if ui.add_enabled(!self.email.is_empty()&&!self.password.is_empty(),egui::Button::new("Conectar y sincronizar")).clicked(){
                     let login=(self.email.clone(),std::mem::take(&mut self.password));
@@ -409,7 +412,6 @@ impl Cloud {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::Library;
     fn test_index() -> Index {
         Index::from_rows("catalogo.json".as_ref(),vec![
           json!({"ID":1,"Titulo":"El árbol de las palabras","Autor":"Ana Díaz","Editorial":"Sur","ISBN":"0306406152","Notas":"dato privado","CódigoEjemplar":"AB-102","Ubicación":"Sala 3"}),
@@ -435,12 +437,12 @@ mod tests {
         let mut index = test_index();
         let (old, first) = prepare(catalog(&index), &Checkpoint::default());
         assert!(!first.to_string().contains("dato privado"));
-        index.set_read(&mut Library::default(), 0, true);
+        index.items[0].book.publisher = "Norte".into();
         index.items.pop();
         let (_, patch) = prepare(catalog(&index), &old);
         assert!(patch.get("items/a2").is_none());
         assert_eq!(patch["items/a3"]["deleted"], true);
-        assert_eq!(patch["items/a1"]["read"], true);
+        assert_eq!(patch["items/a1"]["publisher"], "Norte");
     }
     #[test]
     #[ignore = "Necesita los emuladores locales y un usuario de prueba"]
@@ -461,7 +463,7 @@ mod tests {
         let mut index = test_index();
         let first = publish(&agent, base, &token, catalog(&index), Checkpoint::default()).unwrap();
         assert_eq!(first.rev, 1);
-        index.set_read(&mut Library::default(), 0, true);
+        index.items[0].book.publisher = "Norte".into();
         index.items.pop();
         let second = publish(&agent, base, &token, catalog(&index), first).unwrap();
         assert_eq!(second.rev, 2);

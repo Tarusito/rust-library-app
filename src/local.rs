@@ -47,7 +47,6 @@ pub struct Record {
     pub book: Book,
     pub saved: Option<usize>,
     key: String,
-    linked_saved: Option<usize>,
 }
 
 fn searchable(b: &Book) -> String {
@@ -81,8 +80,6 @@ impl Index {
     pub fn merge(&mut self, library: &Library) {
         self.items.retain(|r| r.saved.is_none());
         for r in &mut self.items {
-            r.linked_saved = None;
-            r.book.read = library.read_copies.contains(&r.key);
             if let Some(extra) = library.enriched.get(&r.key) {
                 r.book.absorb(extra);
                 r.text = searchable(&r.book);
@@ -90,17 +87,14 @@ impl Index {
         }
         let mut added = Vec::new();
         for (i, b) in library.books.iter().enumerate() {
-            if let Some(record) = self.items.iter_mut().find(|r| {
+            let linked = self.items.iter().any(|r| {
                 if b.local_id.is_some() {
                     b.local_id == r.book.local_id && b.same_edition(&r.book)
                 } else {
                     !b.isbn.is_empty() && b.isbn == r.book.isbn
                 }
-            }) {
-                record.linked_saved = Some(i);
-                if b.read {
-                    record.book.read = true;
-                }
+            });
+            if linked {
                 continue;
             }
             added.push(Record {
@@ -109,27 +103,10 @@ impl Index {
                 book: b.clone(),
                 saved: Some(i),
                 key: String::new(),
-                linked_saved: None,
             });
         }
         added.append(&mut self.items);
         self.items = added;
-    }
-    pub fn set_read(&mut self, library: &mut Library, i: usize, read: bool) {
-        let r = &mut self.items[i];
-        r.book.read = read;
-        if let Some(saved) = r.saved {
-            library.books[saved].read = read;
-        } else {
-            if read {
-                library.read_copies.insert(r.key.clone());
-            } else {
-                library.read_copies.remove(&r.key);
-            }
-            if let Some(saved) = r.linked_saved {
-                library.books[saved].read = read;
-            }
-        }
     }
     /// Keeps catalogue data next to a saved book, without touching the ABIES original.
     pub fn enrich(&mut self, library: &mut Library, i: usize, found: &Book) {
@@ -226,7 +203,6 @@ impl Index {
                     text,
                     book,
                     saved: None,
-                    linked_saved: None,
                     key,
                 }
             })

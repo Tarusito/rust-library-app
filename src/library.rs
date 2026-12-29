@@ -3,8 +3,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Default, Clone, Deserialize, Serialize)]
 pub struct Library {
     pub books: Vec<Book>,
-    #[serde(default)]
-    pub read_copies: std::collections::BTreeSet<String>,
     // Catalogue data added to ABIES copies. The imported record is never modified.
     #[serde(default)]
     pub enriched: std::collections::BTreeMap<String, Book>,
@@ -19,7 +17,6 @@ pub struct Book {
     pub author: String,
     pub year: String,
     pub isbn: String,
-    pub read: bool,
     pub sources: Vec<String>,
     pub fields: std::collections::BTreeMap<String, String>,
     pub cover_id: Option<u64>,
@@ -147,11 +144,6 @@ impl Library {
         self.books.insert(0, book);
         Ok(())
     }
-
-    #[cfg(test)]
-    pub fn read_count(&self) -> usize {
-        self.books.iter().filter(|book| book.read).count()
-    }
 }
 
 const INVALID: &str = "ISBN incorrecto. Revisa los 10 o 13 caracteres y el dígito de control.";
@@ -258,27 +250,24 @@ mod tests {
     }
 
     #[test]
-    fn titles_and_reading_progress() {
+    fn titles_are_cleaned_and_unique() {
         let mut library = Library::default();
         assert!(library.add(book("  ", "")).is_err());
         library.add(book(" El túnel  ", "")).unwrap();
         assert!(library.add(book("EL TÚNEL", "")).is_err());
         assert_eq!(library.books[0].title, "El túnel");
-        assert_eq!(library.read_count(), 0);
-        library.books[0].read = true;
-        assert_eq!(library.read_count(), 1);
     }
 
     #[test]
     fn migrates_saved_books_and_keeps_new_fields() {
-        let mut library: Library = ron::from_str(r#"(books:[(title:"Dune",read:true)])"#).unwrap();
-        assert_eq!(library.read_count(), 1);
+        // Earlier versions stored a reading mark, which is ignored.
+        let old = r#"(books:[(title:"Dune",read:true)],read_copies:["a"])"#;
+        let mut library: Library = ron::from_str(old).unwrap();
         assert!(library.books[0].isbn.is_empty());
         library.add(book("Otro", "0306406152")).unwrap();
         let data = ron::to_string(&library).unwrap();
         let restored: Library = ron::from_str(&data).unwrap();
         assert_eq!(restored.books[0].isbn, "9780306406157");
         assert_eq!(restored.books[1].title, "Dune");
-        assert!(restored.books[1].read);
     }
 }

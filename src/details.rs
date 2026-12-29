@@ -18,7 +18,6 @@ pub enum Origin {
 pub enum Action {
     None,
     Close,
-    Read(bool),
     Remove,
     Enriched(Box<Book>),
 }
@@ -315,11 +314,6 @@ impl Details {
             );
         }
         if shelf {
-            let mut read = self.book.read;
-            if view::read_toggle(ui, &mut read) {
-                self.book.read = read;
-                action = Action::Read(read);
-            }
             if !self.book.isbn.is_empty()
                 && ui
                     .add_enabled_ui(self.lookup.is_none(), |ui| {

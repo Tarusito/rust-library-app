@@ -65,7 +65,6 @@ impl Store {
             CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, source TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS abies (seq INTEGER PRIMARY KEY, original TEXT NOT NULL CHECK(json_valid(original)));
             CREATE TABLE IF NOT EXISTS books (seq INTEGER PRIMARY KEY, isbn TEXT NOT NULL, title TEXT NOT NULL, details TEXT NOT NULL CHECK(json_valid(details)));
-            CREATE TABLE IF NOT EXISTS read_copies (copy_id TEXT PRIMARY KEY NOT NULL);
             CREATE TABLE IF NOT EXISTS enriched (copy_id TEXT PRIMARY KEY NOT NULL, details TEXT NOT NULL CHECK(json_valid(details)));
             CREATE TABLE IF NOT EXISTS sync (name TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         let revision = db
@@ -86,12 +85,6 @@ impl Store {
             .query_map([], |r| r.get::<_, String>(0))?
         {
             library.books.push(serde_json::from_str(&row?)?);
-        }
-        for row in tx
-            .prepare("SELECT copy_id FROM read_copies")?
-            .query_map([], |r| r.get(0))?
-        {
-            library.read_copies.insert(row?);
         }
         for row in tx
             .prepare("SELECT copy_id, details FROM enriched")?
@@ -139,15 +132,12 @@ impl Store {
                 add.execute(params![i as i64, serde_json::to_string(v)?])?;
             }
         }
-        tx.execute_batch("DELETE FROM books; DELETE FROM read_copies; DELETE FROM enriched;")?;
+        tx.execute_batch("DELETE FROM books; DELETE FROM enriched;")?;
         for (i, b) in library.books.iter().enumerate() {
             tx.execute(
                 "INSERT INTO books VALUES(?,?,?,?)",
                 params![i as i64, b.isbn, b.title, serde_json::to_string(b)?],
             )?;
-        }
-        for id in &library.read_copies {
-            tx.execute("INSERT INTO read_copies VALUES(?)", [id])?;
         }
         for (id, extra) in &library.enriched {
             tx.execute(
@@ -250,7 +240,6 @@ mod tests {
         .unwrap();
         let mut index = Index::open(&file).unwrap();
         let mut lib = Library::default();
-        index.set_read(&mut lib, 1, true);
         lib.add(crate::library::Book {
             title: "Segundo".into(),
             ..Default::default()
@@ -266,7 +255,7 @@ mod tests {
         fs::remove_file(file).unwrap();
         let (mut restored, saved) = db.load().unwrap();
         restored.merge(&saved);
-        assert!(restored.items[2].book.read);
+        assert_eq!(restored.items[0].book.title, "Segundo");
         assert_eq!(restored.items[1].book.fields["Sinopsis"], "Un río");
         assert!(
             restored.items[1]
@@ -290,7 +279,6 @@ mod tests {
         let (mut back, books) = Backup::read(&path).unwrap().unpack().unwrap();
         back.merge(&books);
         assert_eq!(back.len(), 3);
-        assert!(back.items[2].book.read);
         assert_eq!(back.items[1].book.fields["Sinopsis"], "Un río");
         let mut other = Store::open(dir.path().into()).unwrap();
         db.save(&index, &lib, false).unwrap();

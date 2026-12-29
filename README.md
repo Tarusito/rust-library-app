@@ -2,19 +2,21 @@
 
 [![CI](https://github.com/Tarusito/rust-library-app/actions/workflows/ci.yml/badge.svg)](https://github.com/Tarusito/rust-library-app/actions/workflows/ci.yml)
 
+![La biblioteca en el escritorio y la respuesta «Sí, lo tienes» en el móvil, con libros ficticios](docs/mi-biblioteca.png)
+
 Biblioteca personal para Windows y macOS escrita en Rust con egui. Funciona en local con SQLite y genera copias JSON. Una PWA de consulta opcional permite buscar los libros en el móvil con y sin conexión.
 
 **[Configurar la sincronización y la PWA con Firebase Spark](CONFIGURAR.md)**
 
 ## Mis libros
 
-Es la vista inicial. Muestra los libros de pie en un estante que se adapta al ancho de la ventana. Pulsa un libro para abrir su ficha. Los leídos llevan la etiqueta **Leído** en turquesa. Incluye las altas de la app y los ejemplares importados de ABIES. **Datos y copias → Importar catálogo ABIES** acepta un JSON con una lista de registros con el campo `Titulo`. Al actualizar desde la versión anterior se migra el catálogo vinculado si está disponible. Los cambios posteriores del fichero de origen requieren una nueva importación. Se conserva el original. Filtra por título, autor, editorial o ISBN, incluso sin tildes. Si el filtro no devuelve nada, puedes pasar la consulta a **Buscar libro nuevo**.
+Es la vista inicial. Muestra los libros de pie en un estante que se adapta al ancho de la ventana. Pulsa un libro para abrir su ficha. Incluye las altas de la app y los ejemplares importados de ABIES. **Datos y copias → Importar catálogo ABIES** acepta un JSON con una lista de registros con el campo `Titulo`. Al actualizar desde la versión anterior se migra el catálogo vinculado si está disponible. Los cambios posteriores del fichero de origen requieren una nueva importación. Se conserva el original. Filtra por título, autor, editorial o ISBN, incluso sin tildes. Si el filtro no devuelve nada, puedes pasar la consulta a **Buscar libro nuevo**.
 
 **Mostrar portadas de Open Library** está desactivado al principio. Al activarlo se envía a Open Library el ISBN o el identificador de portada de los libros que aparecen en pantalla. Las imágenes se guardan en la carpeta `portadas` de los datos de la aplicación y no se vuelven a pedir. Open Library limita las consultas de portadas por ISBN, así que las que faltan llegan poco a poco.
 
 **Completar desde los catálogos**, en la ficha de un libro con ISBN, consulta la BNE, Open Library e ISBN España y guarda solo los datos que faltan, como la sinopsis, los temas, el título original o la serie. Nunca sustituye lo que ya había ni modifica el registro original de ABIES.
 
-El estado **Leído** distingue los ejemplares de ABIES. El menú **Datos y copias** permite exportar y restaurar el catálogo completo, incluidas las altas y los estados de lectura, y abrir la carpeta de copias automáticas. Para trasladar la biblioteca a otro ordenador usa la copia completa.
+El menú **Datos y copias** permite exportar y restaurar el catálogo completo, incluidas las altas, y abrir la carpeta de copias automáticas. Para trasladar la biblioteca a otro ordenador usa la copia completa.
 
 ## Buscar libro nuevo
 
@@ -28,7 +30,7 @@ Puedes usar **Completar ficha** antes de guardar para añadir la signatura, el n
 - **Abrir foto**. Elige un JPG, PNG o WebP de hasta 32 megapíxeles con el código enfocado.
 - **Añadir a mano**. Rellena el título y, si los tienes, el autor y el ISBN. También funciona sin internet. Si acabas de buscar un ISBN válido, aparecerá ya escrito en la ficha.
 
-La casilla **Leído** actualiza el progreso. **Quitar de Mis libros**, en la ficha, retira un libro añadido desde la app y **Deshacer** permite recuperar la última eliminación. Los cambios se guardan automáticamente. Se conservan las listas creadas con la versión 0.1.
+**Quitar de Mis libros**, en la ficha, retira un libro añadido desde la app y **Deshacer** permite recuperar la última eliminación. Los cambios se guardan automáticamente. Se conservan las listas creadas con la versión 0.1.
 
 ## Catálogos y privacidad
 

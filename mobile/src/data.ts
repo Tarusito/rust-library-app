@@ -19,7 +19,6 @@ export interface Book {
   author: string
   publisher: string
   year: string
-  read: boolean
   code: string
   isbn: string
   edition: string
@@ -115,4 +114,48 @@ export function signature(value: string) {
   } catch {
     return value
   }
+}
+
+export type Row = { id: string; b: Book; text: string }
+export type Answer =
+  { kind: 'yes'; copies: Row[]; others: Row[] } | { kind: 'no'; code: string } | { kind: 'invalid' }
+const sameWords = (text: string) => normalize(text).split(' ').sort().join(' ')
+
+/** Rows that match a query. */
+export function find(rows: Row[], query: string) {
+  const code = isbn(query)
+  if (code) return rows.filter(({ b }) => b.isbn === code)
+  const words = normalize(query).split(' ')
+  return rows.filter(({ text }) => words.every((w) => text.includes(w)))
+}
+/** Answers "do I have it?" only when the catalogue settles it. */
+export function answer(rows: Row[], hits: Row[], query: string): Answer | undefined {
+  const code = isbn(query),
+    text = normalize(query)
+  if (code) {
+    if (!hits.length) return { kind: 'no', code }
+    const titles = new Set(hits.map(({ b }) => sameWords(b.title)))
+    // The same title may be there under another ISBN, or without one.
+    const others = rows.filter(({ b }) => b.isbn !== code && titles.has(sameWords(b.title)))
+    return { kind: 'yes', copies: hits, others }
+  }
+  if (!hits.length) {
+    if (/^[\dx\s=–-]+$/i.test(query.trim()) && query.replace(/\D/g, '').length >= 9)
+      return { kind: 'invalid' }
+    return text.length >= 3 ? { kind: 'no', code: '' } : undefined
+  }
+  const wanted = sameWords(query)
+  let copies = hits.filter(({ b }) => sameWords(b.title) === wanted)
+  if (!copies.length) {
+    // Two or more words that lead to a single title are as good as the full title.
+    const words = text.split(' ')
+    const named = hits.filter(({ b }) => {
+      const title = normalize(b.title)
+      return words.every((w) => title.includes(w))
+    })
+    if (words.length > 1 && new Set(named.map(({ b }) => sameWords(b.title))).size === 1)
+      copies = named
+  }
+  if (!copies.length) return
+  return { kind: 'yes', copies, others: hits.filter((r) => !copies.includes(r)) }
 }

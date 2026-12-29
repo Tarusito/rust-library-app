@@ -50,7 +50,7 @@ export async function provision() {
   )
   const data = await request(base + '/catalog.json?auth=' + reader.idToken)
   assert.equal(data.head.rev, 2)
-  assert.equal(data.items.a1.read, true)
+  assert.equal(data.items.a1.publisher, 'Norte')
   assert.equal(data.items.a3.deleted, true)
   console.log('Acceso anónimo y ajeno denegado. El móvil puede leer y no puede borrar.')
   return { reader, writer, base }

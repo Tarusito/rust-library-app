@@ -112,7 +112,6 @@ struct Bookshelf {
     new_book: bool,
     filter: String,
     matches: Vec<usize>,
-    read: usize,
 }
 
 impl eframe::App for Bookshelf {
@@ -235,7 +234,6 @@ impl Bookshelf {
 
     fn refresh(&mut self) {
         self.index.merge(&self.library);
-        self.read = self.index.items.iter().filter(|r| r.book.read).count();
         self.filter_shelf();
     }
 
@@ -432,7 +430,6 @@ impl Bookshelf {
         match (d.show(ui, &mut self.covers), origin) {
             (Action::None, _) => {}
             (Action::Close, _) => self.details = None,
-            (Action::Read(read), Origin::Shelf(i)) => self.set_read(i, read),
             (Action::Remove, Origin::Shelf(i)) => {
                 self.details = None;
                 if let Some(saved) = self.index.items[i].saved {
@@ -456,19 +453,6 @@ impl Bookshelf {
         }
     }
 
-    fn set_read(&mut self, i: usize, read: bool) {
-        if read == self.index.items[i].book.read {
-            return;
-        }
-        if read {
-            self.read += 1;
-        } else {
-            self.read -= 1;
-        }
-        self.index.set_read(&mut self.library, i, read);
-        self.dirty = true;
-    }
-
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         for text in [&self.notice, &self.cloud.status] {
             if !text.is_empty() {
@@ -478,7 +462,7 @@ impl Bookshelf {
         if self.new_book {
             ui.label(head("Buscar libro nuevo", 32.));
         } else {
-            shelf_head(ui, self.index.len(), self.read);
+            shelf_head(ui, self.index.len());
         }
         if !self.new_book {
             ui.horizontal(|ui| {
@@ -932,12 +916,11 @@ impl Bookshelf {
             );
             let r = egui::Rect::from_min_size(area.min + place, shelf.cell);
             let record = &self.index.items[i];
-            let mut read = record.book.read;
             let texture = self
                 .covers
                 .texture(ui.ctx(), &record.book, self.covers.auto);
             let id = ui.scope_id().with(("book", i));
-            if on_shelf(ui, r, id, &record.book, texture.as_ref(), &mut read) {
+            if on_shelf(ui, r, id, &record.book, texture.as_ref()) {
                 self.details = Some(details::Details::new(
                     ui.ctx(),
                     &record.book,
@@ -945,7 +928,6 @@ impl Bookshelf {
                     record.saved.is_some(),
                 ));
             }
-            self.set_read(i, read);
         }
     }
 }
@@ -984,12 +966,9 @@ mod tests {
         app.filter = "otro".into();
         app.filter_shelf();
         assert_eq!(app.matches, vec![0]);
-        app.index.set_read(&mut app.library, 2, true);
         app.library = ron::from_str(&ron::to_string(&app.library).unwrap()).unwrap();
         app.refresh();
-        assert!(!app.index.items[1].book.read);
-        assert!(app.index.items[2].book.read);
-        assert_eq!(app.read, 1);
+        assert_eq!(app.index.items[0].book.title, "Otro libro");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
         app.index = local::Index::default();
         app.refresh();

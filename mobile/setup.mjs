@@ -26,8 +26,9 @@ async function setup() {
     apiKey = await ask('Clave pública de la aplicación web (apiKey)')
     appId = await ask('ID de la aplicación web (appId)')
     databaseURL = (await ask('URL raíz de Realtime Database (databaseURL)')).replace(/\/+$/, '')
-    writer = await ask('UID de la cuenta del escritorio')
-    reader = await ask('UID de la cuenta de consulta del móvil')
+    // One person uses both apps. The rules still accept a separate reader.
+    writer = await ask('UID del usuario')
+    reader = writer
   }
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(projectId)) throw Error('Revisa el ID del proyecto.')
   if (!/^AIza[0-9A-Za-z_-]{30,50}$/.test(apiKey) || !/^1:[0-9]+:web:[a-z0-9]+$/i.test(appId))
@@ -43,10 +44,9 @@ async function setup() {
   if (
     !validUid(writer) ||
     !validUid(reader) ||
-    writer === reader ||
     [writer, reader].some((s) => ['__WRITER__', '__READER__'].includes(s))
   )
-    throw Error('Introduce dos UID distintos de Firebase Authentication.')
+    throw Error('Revisa el UID del usuario en Firebase Authentication.')
   const web = { projectId, apiKey, appId, databaseURL }
   const rules = readFileSync('rules.template.json', 'utf8')
     .replaceAll('__WRITER__', writer)

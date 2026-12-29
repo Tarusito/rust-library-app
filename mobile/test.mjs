@@ -72,17 +72,35 @@ try {
     await expect(title(book)).toBeVisible()
     await expect(title('Viaje al mar')).toHaveCount(0)
   }
-  await input.fill('')
+  const verdict = page.getByRole('region', { name: 'Respuesta' })
+  const says = (text) => expect(verdict.getByRole('heading')).toHaveText(text)
+  await says('Sí, lo tienes')
+  await expect(verdict).toContainText('Sala 3')
+  await input.fill('arbol palabras')
+  await says('Sí, lo tienes')
+  // One loose word does not settle it.
+  await input.fill('arbol')
+  await expect(verdict.getByRole('heading')).toHaveCount(0)
+  await input.fill('9780306406158')
+  await says('Ese ISBN no es válido')
+  await input.fill('el quijote')
+  await says('No lo tienes')
+  await input.fill('9788478886500')
+  await says('No lo tienes')
+  await expect(verdict).toContainText('Uno de tus libros no tiene ISBN')
+  await fits()
+  await byName('Buscar por título').click()
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('')
   await byName('Escanear ISBN').click()
   await expect(input).toHaveValue('9780306406157', { timeout: 8000 })
+  await says('Sí, lo tienes')
+  await page.screenshot({ path: 'test-results/answer.png' })
   await input.fill('')
-  await byName('Leídos').click()
-  await expect(title('Viaje al mar')).toHaveCount(0)
   await title(book).click()
   await expect(title('Sala 3')).toBeVisible()
   await fits()
   await byName('Cerrar').click()
-  await byName('Todos').click()
   const url = base + '/catalog.json?auth=' + writer.idToken
   const { items } = await (await fetch(url)).json()
   const payload = {
@@ -107,6 +125,9 @@ try {
   await ctx.setOffline(true)
   await page.reload()
   await expect(title('Nuevo título')).toBeVisible({ timeout: 10000 })
+  await input.fill('9780306406157')
+  await says('Sí, lo tienes')
+  await expect(verdict).toContainText('Según la copia del')
   await input.fill('arbol')
   await expect(title(book)).toBeVisible()
   page.on('dialog', (d) => d.accept())
@@ -125,7 +146,7 @@ try {
     ),
   ).toBe(0)
   console.log(
-    'PWA verificada en Chrome. Acceso, búsqueda, fichas, filtros, cambios, modo avión y borrado local correctos.',
+    'PWA verificada en Chrome. Acceso, búsqueda, respuestas, fichas, cambios, modo avión y borrado local correctos.',
   )
 } finally {
   await browser?.close()
